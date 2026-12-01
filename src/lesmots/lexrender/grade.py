@@ -56,12 +56,18 @@ RIGHT, MISS, WRONG = 1.0, 0.5, 0.0
 
 _WORD = re.compile(r"[a-z][a-z-]+(?:'[a-z]+)?")
 # words a rewrite needs to fit a phrase in without adding meaning ("must remain intact")
-LIGHT = frozenset("""a an the and or but if so as at by for from in into of off on onto out
-over to up with be am is are was were been being do does did have has had will would can
-could shall should may might must not no it its this that these those there here which who
-what when where how than then also just still even only very quite really one ones thing
-things way become becomes became remain remains remained stay stays stayed keep keeps kept
-get gets got make makes made able too before after between them they""".split()) | STOPWORDS
+LIGHT = frozenset([
+    "a", "an", "the", "and", "or", "but", "if", "so", "as", "at", "by", "for", "from",
+    "in", "into", "of", "off", "on", "onto", "out", "over", "to", "up", "with", "be",
+    "am", "is", "are", "was", "were", "been", "being", "do", "does", "did", "have",
+    "has", "had", "will", "would", "can", "could", "shall", "should", "may", "might",
+    "must", "not", "no", "it", "its", "this", "that", "these", "those", "there", "here",
+    "which", "who", "what", "when", "where", "how", "than", "then", "also", "just",
+    "still", "even", "only", "very", "quite", "really", "one", "ones", "thing",
+    "things", "way", "become", "becomes", "became", "remain", "remains", "remained",
+    "stay", "stays", "stayed", "keep", "keeps", "kept", "get", "gets", "got", "make",
+    "makes", "made", "able", "too", "before", "after", "between", "them", "they",
+]) | STOPWORDS
 
 
 def _content(text: str) -> set[str]:
@@ -153,7 +159,7 @@ def _binom_two_sided(k: int, n: int) -> float:
     """Exact two-sided sign-test p value for k successes of n at p = 0.5."""
     if n == 0:
         return 1.0
-    tail = sum(math.comb(n, i) for i in range(0, min(k, n - k) + 1)) / 2 ** n
+    tail = sum(math.comb(n, i) for i in range(min(k, n - k) + 1)) / 2 ** n
     return min(1.0, 2 * tail)
 
 
