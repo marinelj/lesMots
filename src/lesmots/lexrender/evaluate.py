@@ -424,6 +424,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="Ollama server for --embed-model")
     p.add_argument("--embed-cache", type=Path, default=EMBED_CACHE,
                    help="folder for cached entry vectors")
+    p.add_argument("--glosses", type=Path, default=None,
+                   help="with --candidates: entry id -> short meaning JSON, as in training "
+                        "(distill --glosses)")
     p.add_argument("--repair", action="store_true",
                    help="repair half-right markers after the model (repair_markers)")
     p.add_argument("--samples", type=int, default=1,
@@ -489,14 +492,17 @@ def main(argv: list[str] | None = None) -> int:
         prompt = None
         if args.candidates:
             from .candidates import CandidateIndex, OllamaEmbedder
-            from .distill import student_prompt
+            from .distill import load_glosses, student_prompt
 
             # the embedder is Ollama's, not the model server's (mlx_lm.server has none)
             embed = (OllamaEmbedder(args.ollama, args.embed_model, args.embed_cache)
                      if args.embed_model else None)
             index = CandidateIndex(lex.entries, lex.matcher, embed)
+            glosses = load_glosses(args.glosses)
+
             def prompt(text: str) -> str:
-                return student_prompt(lex, text, index.select(text, args.candidates))
+                return student_prompt(lex, text, index.select(text, args.candidates),
+                                      glosses)
         sample = (openai_complete(args.base_url, args.model, args.api_key,
                                   temperature=args.temperature) if args.samples > 1 else None)
         results = run(lex, chosen, openai_complete(args.base_url, args.model, args.api_key),

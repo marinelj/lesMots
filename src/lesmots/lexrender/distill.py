@@ -434,11 +434,66 @@ def candidates_for(index: CandidateIndex, lex: Lexicon, source: dict, k: int) ->
     return chosen
 
 
-def student_prompt(lex: Lexicon, text: str, candidates: list) -> str:
-    """Exactly the prompt the student model gets: the render prompt over the candidates."""
+def student_prompt(lex: Lexicon, text: str, candidates: list,
+                   glosses: dict[str, str] | None = None) -> str:
+    """Exactly the prompt the student model gets: the render prompt over the candidates,
+    with each candidate's short meaning when ``glosses`` is given (``--glosses``)."""
     ids = {e.id for e in candidates}
     hits = [h for h in lex.matcher.find(text) if h.kind == "synonym" and h.entry_id in ids]
-    return _prompt(text, candidates, hits)
+    return _prompt(text, candidates, hits, glosses)
+
+
+# --- glosses: a short meaning per candidate ------------------------------------------
+
+GLOSS_SYSTEM = "You write very short dictionary glosses. Output JSON only."
+GLOSS_BATCH = 40
+GLOSS_MAX_WORDS = 10  # asked for about 8; a little over is fine, a sentence is not
+
+
+def gloss_prompt(entries: list) -> str:
+    lines = [
+        ("For each lexicon entry below, write a gloss: what it means, in at most 8 plain "
+         "words, so a reader can tell it apart from nearby entries. Do not repeat the "
+         "phrase itself, and give no example."),
+        "",
+    ]
+    lines += [f'- {e.id}: "{e.phrase}" means: {e.definition[:240]}' for e in entries]
+    lines += ["", 'Reply with only a JSON object: {"<entry id>": "<gloss>", ...}']
+    return "\n".join(lines)
+
+
+def load_glosses(path: Path | None) -> dict[str, str] | None:
+    if path is None:
+        return None
+    return json.loads(path.expanduser().read_text())
+
+
+def write_glosses(lex: Lexicon, teacher: Teacher, path: Path) -> int:
+    """Ask the teacher for a gloss of every entry that can be a candidate. Resumable: the
+    file is rewritten after each batch, and entries already glossed are skipped. Returns
+    the number of entries still without a gloss."""
+    glosses: dict[str, str] = json.loads(path.read_text()) if path.exists() else {}
+    todo = [e for e in lex.entries if e.id not in glosses and e.definition
+            and len(e.phrase.split()) <= 8 and not is_common(e.phrase)]
+    failures = 0
+    for i in range(0, len(todo), GLOSS_BATCH):
+        batch = todo[i:i + GLOSS_BATCH]
+        try:
+            reply = _parse_json(teacher(gloss_prompt(batch), GLOSS_SYSTEM))
+            failures = 0
+        except Exception as exc:
+            failures += 1
+            print(f"gloss batch at {batch[0].id}: {type(exc).__name__}: {exc}",
+                  file=sys.stderr)
+            if failures >= MAX_FAILURES:
+                raise SystemExit(EXIT_RETRY_LATER) from exc
+            continue
+        for e in batch:
+            gloss = " ".join(str((reply or {}).get(e.id) or "").split()).rstrip(".")
+            if gloss and len(gloss.split()) <= GLOSS_MAX_WORDS:
+                glosses[e.id] = gloss
+        path.write_text(json.dumps(glosses, indent=1, ensure_ascii=False, sort_keys=True))
+    return sum(1 for e in todo if e.id not in glosses)
 
 
 # Added to the teacher's rewrite instructions with ``--eager``. Only the teacher sees it:
@@ -731,7 +786,7 @@ def agree(lex: Lexicon, source: dict, a: dict, b: dict | None,
 
 
 def export(lex: Lexicon, out: Path, cap: int = 0, agree_with: Path | None = None,
-           **strict: bool) -> dict:
+           glosses: dict[str, str] | None = None, **strict: bool) -> dict:
     """Check every rewrite and write the examples. With ``cap``, an example is dropped
     when an entry it links is already in ``cap`` kept examples; examples are taken in a
     fixed hashed order, so the choice doesn't depend on the order of the files.
@@ -739,6 +794,7 @@ def export(lex: Lexicon, out: Path, cap: int = 0, agree_with: Path | None = None
 
     ``agree_with`` is a second teacher's folder holding its rewrites of the same sources
     (``rewrite --sources-from``): only the links both teachers made are kept (``agree``).
+    ``glosses`` puts each candidate's short meaning in the student prompt.
     """
     sources = {s["id"]: s for s in _read(out / "sources.jsonl") if s["text"]}
     naturals = {r["id"]: r for r in _read(out / "natural.jsonl")}
@@ -781,7 +837,8 @@ def export(lex: Lexicon, out: Path, cap: int = 0, agree_with: Path | None = None
         cands = [lex.by_id[i] for i in row["candidates"] if i in lex.by_id]
         example = {"messages": [
             {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": student_prompt(lex, source["text"], cands)},
+            {"role": "user", "content": student_prompt(lex, source["text"], cands,
+                                                       glosses)},
             {"role": "assistant", "content": reply},
         ]}
         bucket = hashlib.sha256(row["id"].encode()).digest()[0] / 256
@@ -952,6 +1009,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="export: an implied seed links its target or nothing")
     ap.add_argument("--no-added-words", action="store_true",
                     help="export: reject rewrites that add content words outside markers")
+    ap.add_argument("--glosses", type=Path, default=None,
+                    help="JSON of entry id -> short meaning, shown in the student prompt "
+                         "(export; evaluate run takes the same file); the glosses stage "
+                         "writes it")
     ap.add_argument("--max-prompt-bytes", type=int, default=MAX_PROMPT_BYTES,
                     help="split rewrite batches above this size (0 = no limit)")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -973,6 +1034,8 @@ def main(argv: list[str] | None = None) -> int:
                                        "--critic-*, or the teacher if none is given)")
     p.add_argument("--limit", type=int, default=0)
     sub.add_parser("alarm", help="entries the data overuses (likely forced phrases)")
+    sub.add_parser("glosses", help="the teacher writes a short meaning per entry into "
+                                   "--glosses")
     add_critic_args(ap)
     args = ap.parse_args(argv)
 
@@ -984,6 +1047,7 @@ def main(argv: list[str] | None = None) -> int:
     lex = Lexicon.load(args.lexicon)
     if args.cmd == "export":
         print(json.dumps(export(lex, args.out, args.cap, args.agree,
+                                load_glosses(args.glosses),
                                 implied_strict=args.implied_strict,
                                 no_added_words=args.no_added_words), indent=2))
         report = alarm(lex, args.out)
@@ -993,6 +1057,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "alarm":
         print(json.dumps(alarm(lex, args.out), indent=2))
         return 0
+    if args.cmd == "glosses":
+        if args.glosses is None:
+            raise SystemExit("give --glosses FILE to write to")
+        missing = write_glosses(lex, _teacher(args), args.glosses.expanduser())
+        print(f"glosses in {args.glosses}; {missing} entries still without one")
+        return 0 if not missing else EXIT_RETRY_LATER
     if args.cmd == "natural":
         critic = make_critic(args) or _teacher(args)
         print(f"checked {natural(lex, critic, args.out, args.limit)} rewrites")
@@ -1024,7 +1094,8 @@ def main(argv: list[str] | None = None) -> int:
             idle = 0 if kept else idle + 1  # a teacher that returns nothing usable: stop
         rewrite(lex, index, teacher, args.out, 0, args.k, args.max_prompt_bytes,
                 eager=args.eager)
-        print(json.dumps(export(lex, args.out, args.cap, implied_strict=args.implied_strict,
+        print(json.dumps(export(lex, args.out, args.cap, None, load_glosses(args.glosses),
+                                implied_strict=args.implied_strict,
                                 no_added_words=args.no_added_words), indent=2))
     return 0
 

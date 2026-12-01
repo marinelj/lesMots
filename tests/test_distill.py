@@ -503,3 +503,35 @@ def test_export_agree_and_second_teacher_reads_the_first_ones_sources(lex, index
     assert counts["train"] + counts["valid"] == 1
     example = (distill._read(a / "train.jsonl") or distill._read(a / "valid.jsonl"))[0]
     assert example["messages"][2]["content"] == LINKED_B
+
+
+def test_glosses_add_a_meaning_column_only_when_given(lex):
+    cands = [lex.by_id["fall-back-to"], lex.by_id["degrade-gracefully"]]
+    plain = distill.student_prompt(lex, "we use the database instead", cands)
+    glossed = distill.student_prompt(lex, "we use the database instead", cands,
+                                     {"fall-back-to": "switch to a backup option"})
+    assert "LEXICON (id | phrase):" in plain and "| meaning" not in plain
+    assert "LEXICON (id | phrase | meaning):" in glossed
+    assert "fall-back-to | Fall back to ... | switch to a backup option" in glossed
+    assert "degrade-gracefully | degrade gracefully\n" in glossed  # no gloss: two columns
+
+
+def test_write_glosses_is_resumable_and_drops_long_ones(lex, tmp_path):
+    calls = []
+
+    def teacher(prompt, system):
+        assert system == distill.GLOSS_SYSTEM
+        ids = [line[2:].split(":")[0] for line in prompt.splitlines() if line.startswith("- ")]
+        calls.append(len(ids))
+        return json.dumps({i: ("one two three four five six seven eight nine ten eleven"
+                               if i == ids[0] else f"meaning of {i}.") for i in ids})
+
+    path = tmp_path / "glosses.json"
+    missing = distill.write_glosses(lex, teacher, path)
+    glosses = json.loads(path.read_text())
+    assert missing == len(calls)  # the first of each batch was too long
+    assert glosses["fall-back-to"] == "meaning of fall-back-to"
+    calls.clear()
+    assert distill.write_glosses(lex, lambda p, s: json.dumps(
+        {line[2:].split(":")[0]: "short" for line in p.splitlines() if line.startswith("- ")}),
+        path) == 0
