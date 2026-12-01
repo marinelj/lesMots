@@ -79,3 +79,36 @@ def test_compare_and_disagree():
 
 def test_v3_files_are_held_out():
     assert evaluate.TEST_V3 in evaluate.HELD_OUT
+
+
+def test_expect_all_alternatives(lex):
+    case = {"id": "m", "kind": "multi", "split": "test",
+            "expect_all": ["fall-back-to|intact", "devops"],
+            "text": "If the cache is unavailable, the service uses the database instead."}
+    r = grade.grade(lex, case, "If the cache is unavailable, the service "
+                    "{{fall-back-to|falls back to}} the database.")
+    assert r["grade"] == 0.75
+
+
+def test_judge_rulings(lex):
+    reply = ("If the cache is unavailable, the service {{fall-back-to|falls back to}} "
+             "the backup database.")
+    assert grade.grade(lex, TARGET, reply, forced=[])["grade"] == 1.0
+    assert grade.grade(lex, TARGET, reply, forced=["fall-back-to"])["grade"] == 0.0
+    r = grade.grade(lex, TARGET, reply)
+    assert grade.to_judge(TARGET, r)  # added words: needs a ruling
+    plain = grade.grade(lex, TARGET, "If the cache is unavailable, the service "
+                        "{{fall-back-to|falls back to}} the database.")
+    assert not grade.to_judge(TARGET, plain)  # only the expected link: nothing to ask
+
+
+def test_judge_replies_reads_verdicts_and_skips_malformed(lex):
+    import json as _json
+    items = [("0", "a", "x {{fall-back-to|falls back to}} y"),
+             ("1", "b", "x {{fall-back-to|falls back to}} y {{intact|intact}}")]
+
+    def critic(prompt, system):
+        return _json.dumps({"0": {"verdicts": ["forced"]}, "1": {"verdicts": ["ok"]}})
+
+    out = grade.judge_replies(lex, items, critic, batch=8, workers=1)
+    assert out == {"0": ["fall-back-to"]}  # item 1 has 2 markers but 1 verdict: no ruling

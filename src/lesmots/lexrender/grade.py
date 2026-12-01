@@ -18,7 +18,8 @@ those rulings: ``ok`` restores the normal grade, ``false`` makes it 0.
 
 Case fields on top of v2's (``id``, ``kind``, ``text``, ``expect_any``, ``expect_none``):
 
-- ``expect_all``: several phrases belong; the grade is 0.5 + 0.5 x the share linked.
+- ``expect_all``: several phrases belong; the grade is 0.5 + 0.5 x the share linked. An
+  item may list alternatives as ``"a|b"``.
 - ``accept``: entries that are fine to link here but don't earn the hit. In an
   ``expect_none`` case these are the only entries that may be linked.
 - ``forbid``: near-miss entries a model is tempted by but that change the meaning
@@ -45,11 +46,13 @@ import json
 import math
 import random
 import re
+import sys
 from collections import Counter
 from pathlib import Path
 
 from .candidates import STOPWORDS, _stem
 from .evaluate import LEXICON, Lexicon, drop_common_markers, load_cases, repair_markers, score
+from .naturalness import add_critic_args, make_critic
 from .render import MARKER
 
 RIGHT, MISS, WRONG = 1.0, 0.5, 0.0
@@ -93,10 +96,14 @@ def added_words(text: str, reply: str) -> list[str]:
     return sorted(_content(outside) - _content(text))
 
 
-def grade(lex: Lexicon, case: dict, reply: str, meaning_ok: bool | None = None) -> dict:
+def grade(lex: Lexicon, case: dict, reply: str, meaning_ok: bool | None = None,
+          forced: list[str] | None = None) -> dict:
     """Grade one reply: the v1/v2 checks plus ``grade``, ``verdict`` and the reasons.
 
-    ``meaning_ok`` is a reviewer's ruling on a reply that adds words (None = no ruling)."""
+    ``meaning_ok`` is a reviewer's ruling on a reply that adds words (None = no ruling).
+    ``forced`` is the meaning judge's list of linked entries that don't fit (None = not
+    judged): any forced link makes the reply wrong, and a judged reply with none forced
+    counts as meaning kept."""
     reply = drop_common_markers(lex, (reply or "").strip())
     base = score(lex, {**case, "expect_any": [], "expect_none": False}, reply)
     used = base["used"]
@@ -106,9 +113,14 @@ def grade(lex: Lexicon, case: dict, reply: str, meaning_ok: bool | None = None) 
     if case.get("expect_none"):
         wrong += [e for e in used if e not in accept and e not in wrong]
     added = added_words(case["text"], reply)
+    if forced:
+        wrong += [e for e in forced if e in used and e not in wrong]
+    elif forced is not None and meaning_ok is None:
+        meaning_ok = True
 
     targets = case.get("expect_all") or case.get("expect_any") or []
-    linked = [e for e in targets if e in used]
+    # an expect_all item may name alternatives, "flaky|flaky-2": either one counts
+    linked = [t for t in targets if set(t.split("|")) & set(used)]
     if case.get("expect_all"):
         hit = len(set(linked)) / len(set(targets))
     else:
@@ -117,7 +129,8 @@ def grade(lex: Lexicon, case: dict, reply: str, meaning_ok: bool | None = None) 
     if not structural:
         g, verdict = WRONG, "broken"
     elif wrong:
-        g, verdict = WRONG, "forced" if case.get("expect_none") else "forbidden"
+        g, verdict = WRONG, ("forced" if case.get("expect_none") or set(wrong) - set(
+            case.get("forbid", [])) else "forbidden")
     elif added and meaning_ok is False:
         g, verdict = WRONG, "changed"
     elif case.get("expect_none"):
@@ -151,6 +164,50 @@ def summarize(results: list[dict]) -> dict:
         "phrases_per_case": round(sum(len(r["used"]) for r in results if r["grade"] > 0)
                                   / n, 2) if n else 0.0,
     }
+
+
+# --- meaning judge -------------------------------------------------------------------
+
+def to_judge(case: dict, result: dict) -> bool:
+    """A reply needs the judge when it links an entry the answer key doesn't name, or
+    adds words: the grader alone would call a wrong extra link ("the score {{can't be
+    gamed}}") a safe miss."""
+    known = set(case.get("expect_any", [])) | {
+        e for t in case.get("expect_all", []) for e in t.split("|")} | set(
+        case.get("accept", [])) | set(case.get("forbid", []))
+    extra = [e for e in result["used"] if e not in known]
+    return bool(result["used"]) and (bool(extra) or bool(result["added"]))
+
+
+def judge_replies(lex: Lexicon, items: list[tuple[str, str, str]], critic, *,
+                  batch: int = 8, workers: int = 4) -> dict[str, list[str]]:
+    """Ask the critic about every ``(key, original, reply)``; returns ``{key: forced entry
+    ids}``. Items the critic skips or answers malformed get no ruling (left out)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from .naturalness import CRITIC_SYSTEM, _parse_json, critic_prompt, markers
+
+    chunks = [items[i:i + batch] for i in range(0, len(items), batch)]
+
+    def ask(chunk):
+        try:
+            return chunk, _parse_json(critic(critic_prompt(lex, chunk), CRITIC_SYSTEM))
+        except Exception as exc:  # no ruling for this chunk; rerun to fill it in
+            print(f"judge failed on {len(chunk)} items: {type(exc).__name__}: {exc}",
+                  file=sys.stderr)
+            return chunk, {}
+
+    out: dict[str, list[str]] = {}
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for chunk, data in pool.map(ask, chunks):
+            for key, _original, reply in chunk:
+                found = data.get(key) if isinstance(data, dict) else None
+                verdicts = found.get("verdicts") if isinstance(found, dict) else None
+                marks = markers(reply)
+                if isinstance(verdicts, list) and len(verdicts) == len(marks):
+                    out[key] = [e for (e, _), v in zip(marks, verdicts, strict=True)
+                                if str(v).strip().lower() == "forced"]
+    return out
 
 
 # --- paired comparison ---------------------------------------------------------------
@@ -226,8 +283,18 @@ def main(argv: list[str] | None = None) -> int:
                    help='JSONL with "id" and "reply" for each case')
     p.add_argument("--repair", action="store_true", help="repair_markers before grading")
     p.add_argument("--meaning", type=Path,
-                   help='reviewer rulings on unverified replies: {"id", "reply", "ok"} rows')
+                   help='rulings: {"id", "reply", "ok"} from a reviewer or '
+                        '{"id", "reply", "forced"} from grade judge')
     p.add_argument("--out", type=Path)
+
+    p = sub.add_parser("judge", help="ask a critic model about links the key doesn't name")
+    p.add_argument("--cases", type=Path, required=True)
+    p.add_argument("graded", type=Path, nargs="+", help="graded runs (grade score --out)")
+    p.add_argument("--rulings", type=Path, required=True,
+                   help="JSONL of rulings; existing rows are kept and not asked again")
+    p.add_argument("--batch", type=int, default=8)
+    p.add_argument("--workers", type=int, default=4)
+    add_critic_args(p)
 
     p = sub.add_parser("compare", help="pair two graded runs case by case")
     p.add_argument("a", type=Path)
@@ -252,14 +319,40 @@ def main(argv: list[str] | None = None) -> int:
 
     lex = Lexicon.load(args.lexicon)
     cases = {c["id"]: c for c in load_cases(args.cases)}
-    rulings = {(r["id"], r["reply"].strip()): r["ok"]
-               for r in (_read(args.meaning) if args.meaning else [])}
+    if args.cmd == "judge":
+        critic = make_critic(args)
+        if critic is None:
+            raise SystemExit("judge needs --critic-codex-url or --critic-base-url")
+        old = _read(args.rulings) if args.rulings.exists() else []
+        done = {(r["id"], r["reply"].strip()) for r in old}
+        todo, meta = [], {}
+        for path in args.graded:
+            for r in _read(path):
+                case = cases.get(r["id"])
+                key = (r["id"], (r.get("reply") or "").strip())
+                if case and key not in done and key not in meta.values() and to_judge(case, r):
+                    meta[str(len(todo))] = key
+                    todo.append((str(len(todo)), case["text"], key[1]))
+        print(f"{len(todo)} replies to judge", file=sys.stderr)
+        forced = judge_replies(lex, todo, critic, batch=args.batch, workers=args.workers)
+        with args.rulings.open("a") as f:
+            for k, f_ids in forced.items():
+                cid, reply = meta[k]
+                f.write(json.dumps({"id": cid, "reply": reply, "forced": f_ids},
+                                   ensure_ascii=False) + "\n")
+        print(json.dumps({"asked": len(todo), "ruled": len(forced),
+                          "with_forced": sum(bool(v) for v in forced.values())}, indent=2))
+        return 0
+    rows = _read(args.meaning) if args.meaning else []
+    rulings = {(r["id"], r["reply"].strip()): r["ok"] for r in rows if "ok" in r}
+    judged = {(r["id"], r["reply"].strip()): r["forced"] for r in rows if "forced" in r}
     results = []
     for r in _read(args.outputs):
         if r["id"] in cases:
             reply = repair_markers(lex, r["reply"]) if args.repair else r["reply"]
-            ok = rulings.get((r["id"], (reply or "").strip()))
-            results.append({**grade(lex, cases[r["id"]], reply, ok), "reply": reply})
+            key = (r["id"], (reply or "").strip())
+            results.append({**grade(lex, cases[r["id"]], reply, rulings.get(key),
+                                    judged.get(key)), "reply": reply})
     if args.out:
         args.out.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in results))
     print(json.dumps(summarize(results), indent=2))
