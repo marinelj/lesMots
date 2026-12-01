@@ -568,3 +568,10 @@ def test_hint_calibration_labels_right_and_wrong_hints(lex):
     report = hint_calibration(lex, index, cases, thresholds=(0.5,))
     assert (report["right"], report["wrong"]) == (1, 1)
     assert report["thresholds"]["0.50"] == {"right_kept": 1, "wrong_kept": 0}
+
+
+def test_entries_shadowed_by_another_heading_are_never_seed_targets(lex):
+    # "hit a snag" resolves to the comparison entry "blocked on [X] vs. ... hit a snag"
+    assert lex.matcher.resolve("hit a snag") != "hit-a-snag"
+    ids = {e.id for e in distill.linkable(lex)}
+    assert "hit-a-snag" not in ids and "fall-back-to" in ids

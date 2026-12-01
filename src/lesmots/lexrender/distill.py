@@ -335,6 +335,17 @@ def pick_targets(pool: list, n: int, rng: random.Random, counts: Counter,
     return picked
 
 
+def linkable(lex: Lexicon) -> list:
+    """Entries a seed can target: short, defined, not a common word, and whose own phrase
+    the matcher resolves to them. Some can't be linked at all: in v17, "hit a snag"
+    resolves to the "blocked on [X] vs. hit a wall / hit a snag" comparison entry, so a
+    seed aimed at hit-a-snag is always rejected (13 such entries in v17). With
+    ``--floor`` those would be seeded again and again."""
+    return [e for e in lex.entries
+            if len(e.phrase.split()) <= 8 and e.definition and not is_common(e.phrase)
+            and lex.is_phrase(e.id, e.phrase)]
+
+
 def seed(lex: Lexicon, teacher: Teacher, out: Path, batches: int, guard: TestGuard,
          seed_value: int = 0, angles: bool = False, traps: int = 0, floor: int = 0,
          cap: int = 0, coverage_from: tuple[Path, ...] = ()) -> int:
@@ -348,8 +359,7 @@ def seed(lex: Lexicon, teacher: Teacher, out: Path, batches: int, guard: TestGua
     done = {r["batch"] for r in _read(path)}
     # common single words are never linked, so a seed aimed at one is always rejected
     # (139 of the 227 rejections in the 2026-11-19 run)
-    pool = [e for e in lex.entries
-            if len(e.phrase.split()) <= 8 and e.definition and not is_common(e.phrase)]
+    pool = linkable(lex)
     trappable = trap_pool(pool) if traps else []
     counts = coverage_counts(out, coverage_from) if (floor or cap) else Counter()
     kept = failures = 0
@@ -874,11 +884,10 @@ def export(lex: Lexicon, out: Path, cap: int = 0, agree_with: Path | None = None
     for name, rows in (("train", train), ("valid", valid), ("rejected", rejected)):
         (out / f"{name}.jsonl").write_text(
             "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
-    linkable = [e for e in lex.entries if len(e.phrase.split()) <= 8 and e.definition
-                and not is_common(e.phrase)]
+    pool = linkable(lex)
     return {"train": len(train), "valid": len(valid), "rejected": len(rejected),
-            "entries_linked": sum(1 for e in linkable if linked[e.id]),
-            "entries_below_floor": sum(1 for e in linkable if linked[e.id] < FLOOR),
+            "entries_linked": sum(1 for e in pool if linked[e.id]),
+            "entries_below_floor": sum(1 for e in pool if linked[e.id] < FLOOR),
             "most_linked": linked.most_common(3)}
 
 
