@@ -42,6 +42,33 @@ A fixed test set for the model behind remote render, so Codex, a stock local mod
   The same rules as v1 apply: never train on these sentences (distill's `TestGuard`
   reads every held-out file), and never edit a case except to fix its answer key. Score
   it with `--cases eval/render/test-v2.jsonl --split test`.
+- `test-v3.jsonl` (planned, December 2026): a more discriminative test. By 2026-11-30 every
+  trained model (Mots-14B v1, Qwen3.8-27B, the 32B, fix 4) passed the same 79 of the 94 v2
+  cases, so v2 [can't tell](https://github.com/marinelj/lesMots/blob/main/lexicon/lexicon.md#313-you-cant-tell-a-from-b)
+  a better model from a tie. v3 is built from a candidate pool of
+  [edge cases](https://github.com/marinelj/lesMots/blob/main/lexicon/lexicon.md#4428-edge-cases)
+  (no phrase belongs, near-miss wording, implied meanings, several phrases, code), keeps
+  the cases the models don't all get right, and is graded with `grade.py` (below). Half of
+  it is public here; the other half stays
+  [held-out](https://github.com/marinelj/lesMots/blob/main/lexicon/lexicon.md#4418-held-out)
+  in the private data repo, and distill reads it through `LEXRENDER_HELD_OUT`. Never build
+  training seeds from v3 cases or from a model's v3 failures: that is
+  [leakage](https://github.com/marinelj/lesMots/blob/main/lexicon/lexicon.md#4248-leakage)
+  even when no sentence is copied. Cases may carry `expect_all` (several phrases),
+  `accept` (fine to link, no credit) and `forbid` (near misses that change the meaning).
+
+  Grade replies on three levels, so a wrong link costs more than a missed one: 1 (right),
+  0.5 (safe miss), 0 (wrong: a broken check, a forbidden phrase, or a phrase forced into a
+  case where none belongs). A reply that adds content words outside its markers is
+  `unverified` and earns at most 0.5 until a reviewer rules on it (`--meaning`):
+
+      python -m lesmots.lexrender.grade score --cases eval/render/test-v3.jsonl \
+          --outputs run.jsonl --out run-graded.jsonl
+      python -m lesmots.lexrender.grade compare a-graded.jsonl b-graded.jsonl
+      python -m lesmots.lexrender.grade disagree a-graded.jsonl b-graded.jsonl ...
+
+  On v2 the grades already separate more: 34 cases are not right for every model (26 where
+  the models differ) against 15 under pass or fail.
 - `cases.jsonl`: the frozen test cases plus every other hand-written case and up to 120
   `synonym` cases built from lexicon examples, all as `dev`. Rebuild it after editing
   the hand-written cases or the lexicon:
