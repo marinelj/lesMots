@@ -451,3 +451,55 @@ def test_no_added_words_rejects_new_content_outside_markers(lex):
     assert distill.check(lex, source, padded, no_added_words=True) == (
         False, "added words: replica")
     assert distill.check(lex, source, clean, no_added_words=True) == (True, "")
+
+
+TWO = ("If the cache is down, we use the database instead. "
+       "Then we slowly turn features off.")
+LINKED_A = ("If the cache is down, we {{fall-back-to|fall back to}} the database. "
+            "Then we {{degrade-gracefully|degrade gracefully}}.")
+LINKED_B = ("If the cache is down, we {{fall-back-to|fall back to}} the database. "
+            "Then we slowly turn features off.")
+
+
+def _row(rewrite):
+    return {"id": "s1", "rewrite": rewrite, "candidates": ["fall-back-to",
+                                                           "degrade-gracefully"]}
+
+
+def test_agree_keeps_only_links_both_teachers_made(lex):
+    source = {"id": "s1", "text": TWO, "target": "fall-back-to"}
+    # A linked one more than B: B's rewrite is exactly the agreed set
+    row, why = distill.agree(lex, source, _row(LINKED_A), _row(LINKED_B))
+    assert (row["rewrite"], why) == (LINKED_B, "")
+    # B failed its own checks but agreed on fall-back-to: A's other sentence is put back
+    broken_b = _row("The cache is down. We {{fall-back-to|fall back to}} the database. "
+                    "Then we slowly turn features off.")
+    row, _ = distill.agree(lex, source, _row(LINKED_A), broken_b)
+    assert distill._clean_reply(lex, row) == LINKED_B
+    # no overlap on a target seed: nothing agreed, so no phrase, so rejected
+    only_b = _row("If the cache is down, we use the database instead. "
+                  "Then we {{degrade-gracefully|degrade gracefully}}.")
+    row, why = distill.agree(lex, source, _row(LINKED_B), only_b)
+    assert row is None and why.startswith("teachers disagree")
+    assert distill.agree(lex, source, _row(LINKED_A), None) == (None, "no second opinion")
+
+
+def test_strip_links_needs_matching_sentences():
+    assert distill.strip_links(LINKED_A, TWO, {"fall-back-to"}) == LINKED_B
+    assert distill.strip_links(LINKED_A, TWO, set()) == TWO
+    assert distill.strip_links("One. " + LINKED_A, TWO, set()) is None
+
+
+def test_export_agree_and_second_teacher_reads_the_first_ones_sources(lex, index, tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    distill._append(a / "sources.jsonl", [{"id": "s1", "batch": 0, "target": "fall-back-to",
+                                           "text": TWO}])
+    distill.rewrite(lex, index, fake_teacher(None, lambda i: LINKED_A), a)
+    distill.rewrite(lex, index, fake_teacher(None, lambda i: LINKED_B), b, sources_from=a)
+    assert distill._read(b / "sources.jsonl") == distill._read(a / "sources.jsonl")
+    counts = distill.export(lex, a, agree_with=b)
+    assert counts["train"] + counts["valid"] == 1
+    example = (distill._read(a / "train.jsonl") or distill._read(a / "valid.jsonl"))[0]
+    assert example["messages"][2]["content"] == LINKED_B

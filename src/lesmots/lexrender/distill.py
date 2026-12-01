@@ -67,6 +67,7 @@ from .evaluate import (
     HELD_OUT,
     LEXICON,
     Lexicon,
+    _SENTENCE_END_SPLIT,
     _protected,
     _sentences,
     drop_common_markers,
@@ -503,15 +504,19 @@ def _batches(lex: Lexicon, items: list[tuple[dict, list]], size: int,
 
 def rewrite(lex: Lexicon, index: CandidateIndex, teacher: Teacher, out: Path,
             limit: int = 0, k: int = DEFAULT_K, max_bytes: int = 0, workers: int = 1,
-            eager: bool = False) -> int:
+            eager: bool = False, sources_from: Path | None = None) -> int:
     """Rewrite sources that have no rewrite yet. Returns how many were rewritten.
 
     ``workers`` teacher calls run at once (the grokbot gateway has 3 Grok workers).
     Results are appended as each call finishes, so a restart skips what is done.
+    ``sources_from`` reads another folder's sources (a second teacher on the same answers,
+    for ``export --agree``); they are copied into ``out`` once, so export finds them.
     """
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
     path = out / "rewrites.jsonl"
+    if sources_from is not None and not (out / "sources.jsonl").exists():
+        (out / "sources.jsonl").write_text((sources_from / "sources.jsonl").read_text())
     done = {r["id"] for r in _read(path)}
     todo = [s for s in _read(out / "sources.jsonl") if s["text"] and s["id"] not in done]
     if limit:
@@ -681,15 +686,66 @@ def check(lex: Lexicon, source: dict, rewrite_row: dict, *, implied_strict: bool
     return True, ""
 
 
-def export(lex: Lexicon, out: Path, cap: int = 0, **strict: bool) -> dict:
+def valid_links(lex: Lexicon, row: dict) -> set[str]:
+    """The entries a rewrite links with a valid marker (an offered entry, its phrase)."""
+    offered = set(row.get("candidates") or [])
+    return {eid for eid, words in MARKER.findall(_clean_reply(lex, row))
+            if eid in offered and lex.is_phrase(eid, words)}
+
+
+def strip_links(reply: str, text: str, keep: set[str]) -> str | None:
+    """``reply`` with every sentence that links an entry outside ``keep`` put back as the
+    answer's own sentence. Sentences are matched by position, so this needs the same
+    number of sentences in both; None when it can't be done (a different count, or one
+    sentence linking a kept entry and a dropped one)."""
+    pieces = [p for p in _SENTENCE_END_SPLIT.split(reply) if p and p.strip()]
+    originals = [p for p in _SENTENCE_END_SPLIT.split(text) if p and p.strip()]
+    if len(pieces) != len(originals):
+        return None
+    for piece, original in zip(pieces, originals):
+        ids = {eid for eid, _ in MARKER.findall(piece)}
+        if ids - keep:
+            if ids & keep:
+                return None
+            reply = reply.replace(piece, original, 1)
+    return reply
+
+
+def agree(lex: Lexicon, source: dict, a: dict, b: dict | None,
+          **strict: bool) -> tuple[dict | None, str]:
+    """Two teachers' rewrites of one answer -> one rewrite that links only the entries
+    both linked, or None and why. Tries, in turn: teacher A's rewrite as it is, teacher
+    B's, and A's with the sentences of the other links put back."""
+    if b is None:
+        return None, "no second opinion"
+    agreed = valid_links(lex, a) & valid_links(lex, b)
+    for row in (a, b):
+        if valid_links(lex, row) == agreed and check(lex, source, row, **strict)[0]:
+            return row, ""
+    stripped = strip_links(_clean_reply(lex, a), source["text"], agreed)
+    if stripped is not None:
+        row = {**a, "rewrite": stripped}
+        ok, why = check(lex, source, row, **strict)
+        return (row, "") if ok else (None, f"teachers disagree ({why})")
+    return None, "teachers disagree"
+
+
+def export(lex: Lexicon, out: Path, cap: int = 0, agree_with: Path | None = None,
+           **strict: bool) -> dict:
     """Check every rewrite and write the examples. With ``cap``, an example is dropped
     when an entry it links is already in ``cap`` kept examples; examples are taken in a
     fixed hashed order, so the choice doesn't depend on the order of the files.
-    ``strict`` passes ``implied_strict`` / ``no_added_words`` on to :func:`check`."""
+    ``strict`` passes ``implied_strict`` / ``no_added_words`` on to :func:`check`.
+
+    ``agree_with`` is a second teacher's folder holding its rewrites of the same sources
+    (``rewrite --sources-from``): only the links both teachers made are kept (``agree``).
+    """
     sources = {s["id"]: s for s in _read(out / "sources.jsonl") if s["text"]}
     naturals = {r["id"]: r for r in _read(out / "natural.jsonl")}
     passed, train, valid, rejected = [], [], [], []
     seen: set[str] = set()
+    second = ({r["id"]: r for r in _read(agree_with / "rewrites.jsonl")}
+              if agree_with else None)
     for row in _read(out / "rewrites.jsonl"):
         nat = naturals.get(row["id"])
         if nat and nat.get("forced"):
@@ -701,7 +757,12 @@ def export(lex: Lexicon, out: Path, cap: int = 0, **strict: bool) -> dict:
         source = sources.get(row["id"])
         if source is None or source["text"] in seen:
             continue
-        ok, why = check(lex, source, row, **strict)
+        if second is not None:
+            agreed, why = agree(lex, source, row, second.get(row["id"]), **strict)
+            ok = agreed is not None
+            row = agreed or row
+        else:
+            ok, why = check(lex, source, row, **strict)
         if not ok:
             rejected.append({"id": row["id"], "why": why, "rewrite": row.get("rewrite")})
             continue
@@ -899,9 +960,14 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("rewrite", help="stage 2: rewrite source answers")
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--workers", type=int, default=1, help="teacher calls at once")
+    p.add_argument("--sources-from", type=Path, default=None,
+                   help="rewrite another folder's sources (a second teacher, for "
+                        "export --agree)")
     p = sub.add_parser("run", help="stages 1 and 2 in turn until --target sources exist")
     p.add_argument("--target", type=int, default=3000)
-    sub.add_parser("export", help="stage 3: check rewrites, write train/valid JSONL")
+    p = sub.add_parser("export", help="stage 3: check rewrites, write train/valid JSONL")
+    p.add_argument("--agree", type=Path, default=None,
+                   help="a second teacher's folder: keep only links both teachers made")
     sub.add_parser("stats", help="counts so far")
     p = sub.add_parser("natural", help="stage 2b: undo forced phrases (the critic is "
                                        "--critic-*, or the teacher if none is given)")
@@ -917,7 +983,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     lex = Lexicon.load(args.lexicon)
     if args.cmd == "export":
-        print(json.dumps(export(lex, args.out, args.cap, implied_strict=args.implied_strict,
+        print(json.dumps(export(lex, args.out, args.cap, args.agree,
+                                implied_strict=args.implied_strict,
                                 no_added_words=args.no_added_words), indent=2))
         report = alarm(lex, args.out)
         for flag in report["flagged"]:
@@ -943,7 +1010,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"kept {kept} answers")
     elif args.cmd == "rewrite":
         count = rewrite(lex, index, teacher, args.out, args.limit, args.k,
-                        args.max_prompt_bytes, args.workers, args.eager)
+                        args.max_prompt_bytes, args.workers, args.eager,
+                        args.sources_from and args.sources_from.expanduser())
         print(f"rewrote {count}")
     else:
         idle = 0
