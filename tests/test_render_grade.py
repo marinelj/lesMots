@@ -94,7 +94,12 @@ def test_judge_rulings(lex):
     reply = ("If the cache is unavailable, the service {{fall-back-to|falls back to}} "
              "the backup database.")
     assert grade.grade(lex, TARGET, reply, forced=[])["grade"] == 1.0
-    assert grade.grade(lex, TARGET, reply, forced=["fall-back-to"])["grade"] == 0.0
+    # the key outranks the judge on entries it names
+    assert grade.grade(lex, TARGET, reply, forced=["fall-back-to"])["grade"] == 1.0
+    extra = reply.replace("database.", "database, which stays {{intact|intact}}.")
+    assert grade.grade(lex, TARGET, extra, forced=["intact"])["grade"] == 0.0
+    assert grade.grade(lex, {**TARGET, "accept": ["intact"]}, extra,
+                       forced=["intact"])["grade"] == 1.0
     r = grade.grade(lex, TARGET, reply)
     assert grade.to_judge(TARGET, r)  # added words: needs a ruling
     plain = grade.grade(lex, TARGET, "If the cache is unavailable, the service "

@@ -102,8 +102,8 @@ def grade(lex: Lexicon, case: dict, reply: str, meaning_ok: bool | None = None,
 
     ``meaning_ok`` is a reviewer's ruling on a reply that adds words (None = no ruling).
     ``forced`` is the meaning judge's list of linked entries that don't fit (None = not
-    judged): any forced link makes the reply wrong, and a judged reply with none forced
-    counts as meaning kept."""
+    judged): any forced link the key doesn't name makes the reply wrong, and a judged
+    reply with none forced counts as meaning kept."""
     reply = drop_common_markers(lex, (reply or "").strip())
     base = score(lex, {**case, "expect_any": [], "expect_none": False}, reply)
     used = base["used"]
@@ -113,6 +113,11 @@ def grade(lex: Lexicon, case: dict, reply: str, meaning_ok: bool | None = None,
     if case.get("expect_none"):
         wrong += [e for e in used if e not in accept and e not in wrong]
     added = added_words(case["text"], reply)
+    # the key outranks the judge: a forced ruling counts only on an entry the key
+    # doesn't name (an expected target, or one listed in accept)
+    named = accept | {x for t in case.get("expect_all") or case.get("expect_any") or []
+                      for x in t.split("|")}
+    forced = [e for e in forced or [] if e not in named] if forced is not None else None
     if forced:
         wrong += [e for e in forced if e in used and e not in wrong]
     elif forced is not None and meaning_ok is None:
