@@ -73,6 +73,7 @@ from .evaluate import (
     load_cases,
     openai_complete,
 )
+from .grade import added_words
 from .naturalness import (
     CRITIC_SYSTEM,
     add_critic_args,
@@ -627,10 +628,21 @@ def _clean_reply(lex: Lexicon, rewrite_row: dict) -> str:
     return repair_markers(lex, reply, set(rewrite_row["candidates"]))
 
 
-def check(lex: Lexicon, source: dict, rewrite_row: dict) -> tuple[bool, str]:
+def check(lex: Lexicon, source: dict, rewrite_row: dict, *, implied_strict: bool = False,
+          no_added_words: bool = False) -> tuple[bool, str]:
     """Structural checks only: they can't tell a natural phrase from a forced one (the
     ``natural`` stage does that). A row the naturalness pass rewrote carries ``forced``:
-    its forced phrases must be gone, and it may end with no phrase at all."""
+    its forced phrases must be gone, and it may end with no phrase at all.
+
+    Two stricter rules, from the fix-4 review (2026-11-28), where every broken case was an
+    invented or swapped phrase:
+
+    - ``implied_strict``: an "implied" seed links its own target or nothing. In fix 4 only
+      46% of them linked the target, yet 98% linked something: the teacher squeezed in
+      whatever was offered.
+    - ``no_added_words``: outside the markers, the rewrite may not bring in content words
+      the answer didn't have (the graded scorer's "unverified" rule, ``grade.added_words``).
+      A marked sentence may change, but only by the phrase itself."""
     text = source["text"]
     reply = _clean_reply(lex, rewrite_row)
     if not reply:
@@ -657,15 +669,23 @@ def check(lex: Lexicon, source: dict, rewrite_row: dict) -> tuple[bool, str]:
     forced = set(rewrite_row.get("forced") or [])
     if forced & used and rewrite_row.get("natural"):
         return False, "forced phrase still there"
-    if source.get("target") and not found and not forced:
+    implied = implied_strict and source.get("level") == "implied"
+    if implied and used - {source.get("target")}:
+        return False, "implied seed linked another entry"
+    if no_added_words:
+        added = added_words(text, reply)
+        if added:
+            return False, "added words: " + ", ".join(added[:5])
+    if source.get("target") and not found and not forced and not implied:
         return False, "no phrase used"
     return True, ""
 
 
-def export(lex: Lexicon, out: Path, cap: int = 0) -> dict:
+def export(lex: Lexicon, out: Path, cap: int = 0, **strict: bool) -> dict:
     """Check every rewrite and write the examples. With ``cap``, an example is dropped
     when an entry it links is already in ``cap`` kept examples; examples are taken in a
-    fixed hashed order, so the choice doesn't depend on the order of the files."""
+    fixed hashed order, so the choice doesn't depend on the order of the files.
+    ``strict`` passes ``implied_strict`` / ``no_added_words`` on to :func:`check`."""
     sources = {s["id"]: s for s in _read(out / "sources.jsonl") if s["text"]}
     naturals = {r["id"]: r for r in _read(out / "natural.jsonl")}
     passed, train, valid, rejected = [], [], [], []
@@ -681,7 +701,7 @@ def export(lex: Lexicon, out: Path, cap: int = 0) -> dict:
         source = sources.get(row["id"])
         if source is None or source["text"] in seen:
             continue
-        ok, why = check(lex, source, row)
+        ok, why = check(lex, source, row, **strict)
         if not ok:
             rejected.append({"id": row["id"], "why": why, "rewrite": row.get("rewrite")})
             continue
@@ -867,6 +887,10 @@ def main(argv: list[str] | None = None) -> int:
                          f"examples past it (e.g. {CAP})")
     ap.add_argument("--coverage-from", type=Path, action="append", default=[],
                     help="exported JSONL whose links count toward --floor/--cap (repeatable)")
+    ap.add_argument("--implied-strict", action="store_true",
+                    help="export: an implied seed links its target or nothing")
+    ap.add_argument("--no-added-words", action="store_true",
+                    help="export: reject rewrites that add content words outside markers")
     ap.add_argument("--max-prompt-bytes", type=int, default=MAX_PROMPT_BYTES,
                     help="split rewrite batches above this size (0 = no limit)")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -893,7 +917,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     lex = Lexicon.load(args.lexicon)
     if args.cmd == "export":
-        print(json.dumps(export(lex, args.out, args.cap), indent=2))
+        print(json.dumps(export(lex, args.out, args.cap, implied_strict=args.implied_strict,
+                                no_added_words=args.no_added_words), indent=2))
         report = alarm(lex, args.out)
         for flag in report["flagged"]:
             print(f"alarm: {flag['phrase']} ({flag['id']}): {flag['why']}", file=sys.stderr)
@@ -931,7 +956,8 @@ def main(argv: list[str] | None = None) -> int:
             idle = 0 if kept else idle + 1  # a teacher that returns nothing usable: stop
         rewrite(lex, index, teacher, args.out, 0, args.k, args.max_prompt_bytes,
                 eager=args.eager)
-        print(json.dumps(export(lex, args.out, args.cap), indent=2))
+        print(json.dumps(export(lex, args.out, args.cap, implied_strict=args.implied_strict,
+                                no_added_words=args.no_added_words), indent=2))
     return 0
 
 

@@ -424,3 +424,30 @@ def test_export_cap_drops_examples_past_it(lex, tmp_path):
     assert counts["most_linked"] == [("fall-back-to", 2)]
     assert distill.example_links(tmp_path / "train.jsonl")["fall-back-to"] <= 2
     assert distill.export(lex, tmp_path)["rejected"] == 0  # no cap: all kept
+
+
+def test_implied_seeds_link_their_target_or_nothing(lex):
+    source = {"text": "If the cache is down, we use the database instead.",
+              "target": "fall-back-to", "level": "implied"}
+    other = {"rewrite": "If the cache is down, we {{degrade-gracefully|degrade gracefully}}.",
+             "candidates": ["fall-back-to", "degrade-gracefully"]}
+    nothing = {"rewrite": source["text"], "candidates": ["fall-back-to"]}
+    assert distill.check(lex, source, nothing) == (False, "no phrase used")  # old rule
+    assert distill.check(lex, source, nothing, implied_strict=True) == (True, "")
+    assert distill.check(lex, source, other, implied_strict=True) == (
+        False, "implied seed linked another entry")
+    plain = {**source, "level": "plain"}
+    assert distill.check(lex, plain, nothing, implied_strict=True) == (False, "no phrase used")
+
+
+def test_no_added_words_rejects_new_content_outside_markers(lex):
+    source = {"text": "If the cache is down, we use the database instead.",
+              "target": "fall-back-to"}
+    padded = {"rewrite": "If the cache is down, we {{fall-back-to|fall back to}} the "
+                         "replica database.", "candidates": ["fall-back-to"]}
+    clean = {"rewrite": "If the cache is down, we {{fall-back-to|fall back to}} the database.",
+             "candidates": ["fall-back-to"]}
+    assert distill.check(lex, source, padded) == (True, "")  # old rule lets it through
+    assert distill.check(lex, source, padded, no_added_words=True) == (
+        False, "added words: replica")
+    assert distill.check(lex, source, clean, no_added_words=True) == (True, "")
