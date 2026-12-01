@@ -121,6 +121,11 @@ TRAP = "trap"
 ALARM_SHARE = 0.02
 ALARM_RATE_X = 5.0
 ALARM_MIN_OFFERED = 40  # too few offers make the rate noise
+# Coverage (``--floor`` / ``--cap``): the 2026-11-19 data linked only 561 of the 763 v17
+# entries, while "get started with" was in 63 examples. Seeding fills entries below the
+# floor first and skips entries at the cap; export drops examples past the cap.
+FLOOR = 2
+CAP = 8
 DEFINITION_OVERLAP_MAX = 0.5  # share of the definition's key words a seed may reuse
 
 SEED_SYSTEM = "You write realistic, varied example texts for training data. Output JSON only."
@@ -279,13 +284,49 @@ def definition_overlap(text: str, definition: str) -> float:
     return len(key & content_words(text)) / len(key) if len(key) >= 2 else 0.0
 
 
+def example_links(path: Path) -> Counter:
+    """How many examples in an exported ``train``/``valid`` JSONL link each entry."""
+    counts: Counter = Counter()
+    for ex in _read(path):
+        reply = next((m["content"] for m in ex.get("messages", [])
+                      if m["role"] == "assistant"), "")
+        counts.update({eid for eid, _ in MARKER.findall(reply)})
+    return counts
+
+
+def coverage_counts(out: Path, extra: tuple[Path, ...] = ()) -> Counter:
+    """Per entry: examples that already link it (``extra`` exports, e.g. an earlier
+    run's train.jsonl) plus the sources in ``out`` that target it."""
+    counts: Counter = Counter()
+    for path in extra:
+        counts += example_links(path)
+    counts.update(s["target"] for s in _read(out / "sources.jsonl") if s.get("target"))
+    return counts
+
+
+def pick_targets(pool: list, n: int, rng: random.Random, counts: Counter,
+                 floor: int = 0, cap: int = 0) -> list:
+    """``n`` targets: entries below ``floor`` first (fewest first, ties at random), then
+    any entry below ``cap``. An entry at the cap is never picked."""
+    open_ = [e for e in pool if not cap or counts[e.id] < cap]
+    rng.shuffle(open_)
+    under = sorted((e for e in open_ if counts[e.id] < floor), key=lambda e: counts[e.id])
+    picked = under[:n]
+    if len(picked) < n:
+        rest = [e for e in open_ if e not in picked]
+        picked += rest[: n - len(picked)]
+    return picked
+
+
 def seed(lex: Lexicon, teacher: Teacher, out: Path, batches: int, guard: TestGuard,
-         seed_value: int = 0, angles: bool = False, traps: int = 0) -> int:
+         seed_value: int = 0, angles: bool = False, traps: int = 0, floor: int = 0,
+         cap: int = 0, coverage_from: tuple[Path, ...] = ()) -> int:
     """Run ``batches`` more seed batches. Returns the number of answers kept.
 
     With ``angles`` each batch has fewer targets, three texts each (see
     ``angle_seed_prompt``), and seeds that copy the definition are dropped. ``traps`` adds
-    that many hard negatives per batch (see ``TRAP``)."""
+    that many hard negatives per batch (see ``TRAP``). With ``floor`` or ``cap`` the
+    targets follow coverage (``pick_targets``) instead of a uniform draw."""
     path = out / "sources.jsonl"
     done = {r["batch"] for r in _read(path)}
     # common single words are never linked, so a seed aimed at one is always rejected
@@ -293,6 +334,7 @@ def seed(lex: Lexicon, teacher: Teacher, out: Path, batches: int, guard: TestGua
     pool = [e for e in lex.entries
             if len(e.phrase.split()) <= 8 and e.definition and not is_common(e.phrase)]
     trappable = trap_pool(pool) if traps else []
+    counts = coverage_counts(out, coverage_from) if (floor or cap) else Counter()
     kept = failures = 0
     batch = 0
     while batches > 0:
@@ -300,12 +342,10 @@ def seed(lex: Lexicon, teacher: Teacher, out: Path, batches: int, guard: TestGua
             batch += 1
             continue
         rng = random.Random(f"{seed_value}-{batch}")
-        if angles:
-            plain = ANGLE_PLAIN
-            targets = rng.sample(pool, ANGLE_TARGETS)
-        else:
-            plain = round(BATCH * PLAIN_SHARE)
-            targets = rng.sample(pool, BATCH - plain)
+        plain = ANGLE_PLAIN if angles else round(BATCH * PLAIN_SHARE)
+        n = ANGLE_TARGETS if angles else BATCH - plain
+        targets = (pick_targets(pool, n, rng, counts, floor, cap) if (floor or cap)
+                   else rng.sample(pool, n))
         # a separate generator, so adding traps leaves the batch's targets as they were
         trap_rng = random.Random(f"{seed_value}-{batch}-trap")
         trap_set = [(e, trap_word(e, trap_rng))
@@ -368,6 +408,7 @@ def seed(lex: Lexicon, teacher: Teacher, out: Path, batches: int, guard: TestGua
             rows = [{"id": f"s{batch:04d}-empty", "batch": batch, "target": None,
                      "text": "", "empty": True}]
         _append(path, rows)
+        counts.update({r["target"] for r in rows if r.get("target")})
         kept += sum(1 for r in rows if r["text"])
         batches -= 1
         batch += 1
@@ -621,10 +662,13 @@ def check(lex: Lexicon, source: dict, rewrite_row: dict) -> tuple[bool, str]:
     return True, ""
 
 
-def export(lex: Lexicon, out: Path) -> dict:
+def export(lex: Lexicon, out: Path, cap: int = 0) -> dict:
+    """Check every rewrite and write the examples. With ``cap``, an example is dropped
+    when an entry it links is already in ``cap`` kept examples; examples are taken in a
+    fixed hashed order, so the choice doesn't depend on the order of the files."""
     sources = {s["id"]: s for s in _read(out / "sources.jsonl") if s["text"]}
     naturals = {r["id"]: r for r in _read(out / "natural.jsonl")}
-    train, valid, rejected = [], [], []
+    passed, train, valid, rejected = [], [], [], []
     seen: set[str] = set()
     for row in _read(out / "rewrites.jsonl"):
         nat = naturals.get(row["id"])
@@ -642,19 +686,34 @@ def export(lex: Lexicon, out: Path) -> dict:
             rejected.append({"id": row["id"], "why": why, "rewrite": row.get("rewrite")})
             continue
         seen.add(source["text"])
+        passed.append((row, source))
+    linked: Counter = Counter()
+    for row, source in sorted(passed, key=lambda p: hashlib.sha256(
+            p[0]["id"].encode()).hexdigest()) if cap else passed:
+        reply = _clean_reply(lex, row)
+        used = {eid for eid, _ in MARKER.findall(reply)}
+        if cap and any(linked[eid] >= cap for eid in used):
+            rejected.append({"id": row["id"], "why": "entry over the cap",
+                             "rewrite": row.get("rewrite")})
+            continue
+        linked.update(used)
         cands = [lex.by_id[i] for i in row["candidates"] if i in lex.by_id]
         example = {"messages": [
             {"role": "system", "content": SYSTEM},
             {"role": "user", "content": student_prompt(lex, source["text"], cands)},
-            {"role": "assistant",
-             "content": _clean_reply(lex, row)},
+            {"role": "assistant", "content": reply},
         ]}
         bucket = hashlib.sha256(row["id"].encode()).digest()[0] / 256
         (valid if bucket < VALID_SHARE else train).append(example)
     for name, rows in (("train", train), ("valid", valid), ("rejected", rejected)):
         (out / f"{name}.jsonl").write_text(
             "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
-    return {"train": len(train), "valid": len(valid), "rejected": len(rejected)}
+    linkable = [e for e in lex.entries if len(e.phrase.split()) <= 8 and e.definition
+                and not is_common(e.phrase)]
+    return {"train": len(train), "valid": len(valid), "rejected": len(rejected),
+            "entries_linked": sum(1 for e in linkable if linked[e.id]),
+            "entries_below_floor": sum(1 for e in linkable if linked[e.id] < FLOOR),
+            "most_linked": linked.most_common(3)}
 
 
 def stats(out: Path) -> dict:
@@ -801,6 +860,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--traps", type=int, default=0,
                     help="hard negatives per seed batch: texts using an entry's synonym in "
                          "another sense, which must come back without that entry")
+    ap.add_argument("--floor", type=int, default=0,
+                    help=f"seed entries with fewer than this many examples first (e.g. {FLOOR})")
+    ap.add_argument("--cap", type=int, default=0,
+                    help=f"never seed an entry with this many examples, and drop exported "
+                         f"examples past it (e.g. {CAP})")
+    ap.add_argument("--coverage-from", type=Path, action="append", default=[],
+                    help="exported JSONL whose links count toward --floor/--cap (repeatable)")
     ap.add_argument("--max-prompt-bytes", type=int, default=MAX_PROMPT_BYTES,
                     help="split rewrite batches above this size (0 = no limit)")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -827,7 +893,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     lex = Lexicon.load(args.lexicon)
     if args.cmd == "export":
-        print(json.dumps(export(lex, args.out), indent=2))
+        print(json.dumps(export(lex, args.out, args.cap), indent=2))
         report = alarm(lex, args.out)
         for flag in report["flagged"]:
             print(f"alarm: {flag['phrase']} ({flag['id']}): {flag['why']}", file=sys.stderr)
@@ -847,7 +913,8 @@ def main(argv: list[str] | None = None) -> int:
     guard = TestGuard()
     if args.cmd == "seed":
         kept = seed(lex, teacher, args.out, args.batches, guard, angles=args.angles,
-                    traps=args.traps)
+                    traps=args.traps, floor=args.floor, cap=args.cap,
+                    coverage_from=tuple(args.coverage_from))
         print(f"kept {kept} answers")
     elif args.cmd == "rewrite":
         count = rewrite(lex, index, teacher, args.out, args.limit, args.k,
@@ -857,13 +924,14 @@ def main(argv: list[str] | None = None) -> int:
         idle = 0
         while stats(args.out)["sources"] < args.target and idle < 3:
             kept = seed(lex, teacher, args.out, 5, guard, angles=args.angles,
-                        traps=args.traps)
+                        traps=args.traps, floor=args.floor, cap=args.cap,
+                        coverage_from=tuple(args.coverage_from))
             rewrite(lex, index, teacher, args.out, 0, args.k, args.max_prompt_bytes,
                     eager=args.eager)
             idle = 0 if kept else idle + 1  # a teacher that returns nothing usable: stop
         rewrite(lex, index, teacher, args.out, 0, args.k, args.max_prompt_bytes,
                 eager=args.eager)
-        print(json.dumps(export(lex, args.out), indent=2))
+        print(json.dumps(export(lex, args.out, args.cap), indent=2))
     return 0
 
 

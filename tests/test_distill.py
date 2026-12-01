@@ -394,3 +394,33 @@ def test_trap_prompt_lists_the_word_and_keeps_the_targets(lex):
                                     [(lex.by_id["retention"], "holding")])
     assert "TRAP retention" not in plain and 'TRAP retention: the word "holding"' in with_trap
     assert with_trap.startswith("Write 3 short texts")
+
+
+def test_pick_targets_fills_the_floor_first_and_skips_capped_entries(lex):
+    pool = lex.entries[:30]
+    counts = distill.Counter({e.id: 5 for e in pool})
+    counts[pool[3].id] = 0
+    counts[pool[7].id] = 1
+    for e in pool[10:]:
+        counts[e.id] = 8  # at the cap
+    picked = distill.pick_targets(pool, 4, distill.random.Random(1), counts, floor=2, cap=8)
+    ids = [e.id for e in picked]
+    assert ids[:2] == [pool[3].id, pool[7].id]
+    assert all(counts[i] < 8 for i in ids) and len(set(ids)) == 4
+
+
+def test_export_cap_drops_examples_past_it(lex, tmp_path):
+    text = "If the cache is down, we use the database instead. Item {}."
+    sources = [{"id": f"s{i}", "batch": 0, "target": "fall-back-to",
+                "text": text.format(i)} for i in range(5)]
+    rewrites = [{"id": s["id"], "candidates": ["fall-back-to"],
+                 "rewrite": s["text"].replace("use the database instead",
+                                              "{{fall-back-to|fall back to}} the database")}
+                for s in sources]
+    distill._append(tmp_path / "sources.jsonl", sources)
+    distill._append(tmp_path / "rewrites.jsonl", rewrites)
+    counts = distill.export(lex, tmp_path, cap=2)
+    assert counts["train"] + counts["valid"] == 2 and counts["rejected"] == 3
+    assert counts["most_linked"] == [("fall-back-to", 2)]
+    assert distill.example_links(tmp_path / "train.jsonl")["fall-back-to"] <= 2
+    assert distill.export(lex, tmp_path)["rejected"] == 0  # no cap: all kept
