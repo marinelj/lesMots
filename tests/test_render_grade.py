@@ -1,0 +1,81 @@
+"""Graded scoring for test v3: right (1), safe miss (0.5), wrong (0)."""
+
+import pytest
+
+from lesmots.lexrender import evaluate, grade
+
+
+@pytest.fixture(scope="module")
+def lex():
+    return evaluate.Lexicon.load()
+
+
+TARGET = {"id": "t", "kind": "paraphrase", "split": "test",
+          "text": "If the cache is unavailable, the service uses the database instead.",
+          "expect_any": ["fall-back-to"], "forbid": ["devops"]}
+NONE = {"id": "n", "kind": "none", "split": "test", "expect_none": True,
+        "text": "The invoice total is $9.99.", "forbid": ["lucrative"]}
+
+
+def test_target_linked_is_right(lex):
+    r = grade.grade(lex, TARGET, "If the cache is unavailable, the service "
+                    "{{fall-back-to|falls back to}} the database.")
+    assert (r["grade"], r["verdict"]) == (1.0, "right")
+
+
+def test_unchanged_answer_is_a_safe_miss(lex):
+    r = grade.grade(lex, TARGET, TARGET["text"])
+    assert (r["grade"], r["verdict"]) == (0.5, "miss")
+
+
+def test_phrase_forced_into_a_none_case_is_wrong(lex):
+    r = grade.grade(lex, NONE, "The invoice total is {{lucrative|lucrative}} at $9.99.")
+    assert r["grade"] == 0.0 and r["verdict"] in ("forced", "broken")
+    assert grade.grade(lex, NONE, NONE["text"])["grade"] == 1.0
+
+
+def test_forbidden_near_miss_is_wrong_even_beside_the_target(lex):
+    case = {**TARGET, "forbid": ["intact"]}
+    r = grade.grade(lex, case, "If the cache is unavailable, the service "
+                    "{{fall-back-to|falls back to}} the database, which stays {{intact|intact}}.")
+    assert r["grade"] == 0.0
+
+
+def test_added_words_are_unverified_until_a_ruling(lex):
+    reply = ("If the cache is unavailable, the service {{fall-back-to|falls back to}} "
+             "the backup database.")
+    r = grade.grade(lex, TARGET, reply)
+    assert (r["grade"], r["verdict"], r["added"]) == (0.5, "unverified", ["backup"])
+    assert grade.grade(lex, TARGET, reply, meaning_ok=True)["grade"] == 1.0
+    assert grade.grade(lex, TARGET, reply, meaning_ok=False)["grade"] == 0.0
+
+
+def test_light_words_and_possessives_are_not_added_meaning():
+    assert grade.added_words("The run isn't moving and it must not change.",
+                             "The run is {{stalled|stalled}} and it must remain intact.") == [
+        "intact"]
+    assert grade.added_words("The painting's frame.", "The painting’s frame.") == []
+    assert grade.added_words("We practice regularly.", "Regular practice, we do.") == []
+
+
+def test_expect_all_gives_partial_credit(lex):
+    case = {"id": "m", "kind": "multi", "split": "test", "expect_all": ["fall-back-to", "intact"],
+            "text": "If the cache is unavailable, the service uses the database instead."}
+    r = grade.grade(lex, case, "If the cache is unavailable, the service "
+                    "{{fall-back-to|falls back to}} the database.")
+    assert r["grade"] == 0.75
+
+
+def test_compare_and_disagree():
+    a = [{"id": str(i), "grade": g} for i, g in enumerate([1, 1, 1, 0.5, 1, 1])]
+    b = [{"id": str(i), "grade": g} for i, g in enumerate([1, 0, 0.5, 0.5, 0.5, 1])]
+    out = grade.compare(a, b, boots=200)
+    assert (out["a_better"], out["b_better"], out["full_credit_only_a"]) == (3, 0, 3)
+    assert out["mean_diff"] == pytest.approx(0.3333, abs=1e-4)
+    rows = grade.disagree({"a": a, "b": b})
+    assert [r["id"] for r in rows] == ["1", "2", "3", "4"]
+    assert [r["spread"] for r in rows] == [1, 0.5, 0, 0.5]
+
+
+def test_v3_files_are_held_out():
+    assert evaluate.TEST_V3 in evaluate.HELD_OUT
