@@ -43,6 +43,9 @@ Entries with a "Not for" note in the lexicon get it shown to the teacher in the 
 prompt (the student's prompt is unchanged), and with ``--angles`` they also get a
 "contrast" seed: a text where the phrase looks usable but falls under the note, which
 must come back without that phrase.
+
+``--traps N`` adds N hard negatives per seed batch: a text that uses one of an entry's
+synonyms in another sense. The student sees the synonym hint and must leave it alone.
 """
 
 from __future__ import annotations
@@ -106,6 +109,10 @@ ANGLE_TARGETS = 3  # targets per batch, three texts each
 ANGLE_PLAIN = 1  # plus this many texts with no target
 LEVELS = ("plain", "indirect", "implied")
 CONTRAST = "contrast"  # a seed where an entry's "Not for" case applies: it must stay unused
+# Hard negatives (``--traps N``): N texts per batch that use one of an entry's synonyms in
+# another sense ("the sponge is *holding* water" is not "retention"). The student prompt
+# then shows the synonym hint for that entry, and the right rewrite leaves it unused.
+TRAP = "trap"
 
 # The frequency alarm (``alarm``): an entry in more than this share of exported examples,
 # or used this many times more often than the median entry when offered, is listed for
@@ -164,9 +171,10 @@ class TestGuard:
 
 # --- stage 1: seed answers -----------------------------------------------------------
 
-def seed_prompt(targets: list, plain: int, rng: random.Random) -> str:
+def seed_prompt(targets: list, plain: int, rng: random.Random,
+                traps: list[tuple] = ()) -> str:
     lines = [
-        f"Write {len(targets) + plain} short texts of the kind an AI assistant writes to a "
+        f"Write {len(targets) + plain + len(traps)} short texts of the kind an AI assistant writes to a "
         "user (1 to 4 sentences each). Vary the topic, tone and form; use these forms: "
         + ", ".join(rng.sample(STYLES, 4)) + ".",
         "",
@@ -179,19 +187,23 @@ def seed_prompt(targets: list, plain: int, rng: random.Random) -> str:
         lines.append(f'- TARGET {t.id}: "{t.phrase}" means: {t.definition[:200]}')
     if plain:
         lines.append(f"Also write {plain} text(s) with no target at all (\"target\": null).")
+    lines += trap_lines(list(traps))
     lines += [
         "",
-        'Reply with only a JSON array: [{"target": "<target id or null>", "text": "..."}]',
+        ('Reply with only a JSON array: [{"target": "<target id or null>", "text": "..."}]'
+         + (' (for a TRAP text: {"trap": "<trap id>", "text": "..."})' if traps else "")),
     ]
     return "\n".join(lines)
 
 
-def angle_seed_prompt(targets: list, plain: int, rng: random.Random) -> str:
+def angle_seed_prompt(targets: list, plain: int, rng: random.Random,
+                      traps: list[tuple] = ()) -> str:
     """Three texts per target, from three angles: plain, indirect and implied wording,
     in a situation where the phrase is used rather than a restated definition. At least
     one of the three is a reply to a short user message, kept as context."""
     lines = [
-        f"Write {3 * len(targets) + plain} short texts of the kind an AI assistant writes to "
+        f"Write {3 * len(targets) + plain + len(traps)} short texts of the kind an AI "
+        "assistant writes to "
         "a user (1 to 4 sentences each). Vary the topic, tone and form; use these forms: "
         + ", ".join(rng.sample(STYLES, 4)) + ".",
         "",
@@ -220,13 +232,44 @@ def angle_seed_prompt(targets: list, plain: int, rng: random.Random) -> str:
         lines.append(f'- TARGET {t.id}: "{t.phrase}" means: {t.definition[:200]}{note}')
     if plain:
         lines.append(f"Also write {plain} text(s) with no target at all (\"target\": null).")
+    lines += trap_lines(list(traps))
     lines += [
         "",
         ('Reply with only a JSON array: [{"target": "<target id or null>", '
          '"level": "plain|indirect|implied|contrast", "user": "<user message or omit>", '
-         '"text": "..."}]'),
+         '"text": "..."}]'
+         + (' (for a TRAP text: {"trap": "<trap id>", "text": "..."})' if traps else "")),
     ]
     return "\n".join(lines)
+
+
+def trap_word(entry, rng: random.Random) -> str:
+    """One of the entry's synonyms to set a trap with: a single content word, or a short
+    phrase, that is not itself a common word (those are never linked or hinted)."""
+    words = [w for w in entry.synonyms if 0 < len(w.split()) <= 3 and not is_common(w)]
+    return rng.choice(words) if words else ""
+
+
+def trap_lines(traps: list[tuple]) -> list[str]:
+    """Instructions for the hard-negative texts: each uses the synonym, in a sense where
+    the entry's phrase would be wrong."""
+    if not traps:
+        return []
+    lines = [
+        "",
+        ("For each TRAP below, write ONE more text that uses the given word in a DIFFERENT "
+         "sense from the phrase's meaning, so that replacing the word with the phrase would "
+         "be wrong or change the facts. Use the word itself (an inflected form is fine), and "
+         "do not use the phrase."),
+    ]
+    for entry, word in traps:
+        lines.append(f'- TRAP {entry.id}: the word "{word}" (not in the sense of '
+                     f'"{entry.phrase}": {entry.definition[:160]})')
+    return lines
+
+
+def trap_pool(pool: list) -> list:
+    return [e for e in pool if trap_word(e, random.Random(e.id))]
 
 
 def definition_overlap(text: str, definition: str) -> float:
@@ -237,17 +280,19 @@ def definition_overlap(text: str, definition: str) -> float:
 
 
 def seed(lex: Lexicon, teacher: Teacher, out: Path, batches: int, guard: TestGuard,
-         seed_value: int = 0, angles: bool = False) -> int:
+         seed_value: int = 0, angles: bool = False, traps: int = 0) -> int:
     """Run ``batches`` more seed batches. Returns the number of answers kept.
 
     With ``angles`` each batch has fewer targets, three texts each (see
-    ``angle_seed_prompt``), and seeds that copy the definition are dropped."""
+    ``angle_seed_prompt``), and seeds that copy the definition are dropped. ``traps`` adds
+    that many hard negatives per batch (see ``TRAP``)."""
     path = out / "sources.jsonl"
     done = {r["batch"] for r in _read(path)}
     # common single words are never linked, so a seed aimed at one is always rejected
     # (139 of the 227 rejections in the 2026-11-19 run)
     pool = [e for e in lex.entries
             if len(e.phrase.split()) <= 8 and e.definition and not is_common(e.phrase)]
+    trappable = trap_pool(pool) if traps else []
     kept = failures = 0
     batch = 0
     while batches > 0:
@@ -258,11 +303,15 @@ def seed(lex: Lexicon, teacher: Teacher, out: Path, batches: int, guard: TestGua
         if angles:
             plain = ANGLE_PLAIN
             targets = rng.sample(pool, ANGLE_TARGETS)
-            prompt = angle_seed_prompt(targets, plain, rng)
         else:
             plain = round(BATCH * PLAIN_SHARE)
             targets = rng.sample(pool, BATCH - plain)
-            prompt = seed_prompt(targets, plain, rng)
+        # a separate generator, so adding traps leaves the batch's targets as they were
+        trap_rng = random.Random(f"{seed_value}-{batch}-trap")
+        trap_set = [(e, trap_word(e, trap_rng))
+                    for e in trap_rng.sample(trappable, min(traps, len(trappable)))]
+        prompt = (angle_seed_prompt(targets, plain, rng, trap_set) if angles
+                  else seed_prompt(targets, plain, rng, trap_set))
         try:
             items = _parse_json(teacher(prompt, SEED_SYSTEM))
             failures = 0
@@ -274,10 +323,21 @@ def seed(lex: Lexicon, teacher: Teacher, out: Path, batches: int, guard: TestGua
             continue
         rows = []
         wanted = {t.id: t for t in targets}
+        trapped = {e.id for e, _ in trap_set}
         for i, item in enumerate(items if isinstance(items, list) else []):
             if not isinstance(item, dict):
                 continue
             text = str(item.get("text") or "").strip()
+            trap = item.get("trap") or None
+            if trap:
+                if (trap in trapped and text and not guard.too_close(text)
+                        and not lex.is_phrase(trap, text)
+                        # the trap only teaches something if the student sees the hint
+                        and any(h.entry_id == trap and h.kind == "synonym"
+                                for h in lex.matcher.find(text))):
+                    rows.append({"id": f"s{batch:04d}-{i:02d}", "batch": batch,
+                                 "target": None, "trap": trap, "text": text})
+                continue
             target = item.get("target") or None
             if not text or (target and target not in wanted) or guard.too_close(text):
                 continue
@@ -319,7 +379,7 @@ def seed(lex: Lexicon, teacher: Teacher, out: Path, batches: int, guard: TestGua
 def candidates_for(index: CandidateIndex, lex: Lexicon, source: dict, k: int) -> list:
     chosen = index.select(source["text"], k)
     # a contrast seed offers its entry too, so the student learns to leave it unused
-    target = source.get("target") or source.get("contrast")
+    target = source.get("target") or source.get("contrast") or source.get("trap")
     # a common single word is never linked, so it never goes on the list, even as a target
     if (target and target in lex.by_id and not is_common(lex.by_id[target].phrase)
             and all(e.id != target for e in chosen)):
@@ -551,6 +611,8 @@ def check(lex: Lexicon, source: dict, rewrite_row: dict) -> tuple[bool, str]:
     used = {eid for eid, _ in found}
     if source.get("contrast") in used:
         return False, f"used the contrast entry {source['contrast']}"
+    if source.get("trap") in used:
+        return False, f"fell for the trap {source['trap']}"
     forced = set(rewrite_row.get("forced") or [])
     if forced & used and rewrite_row.get("natural"):
         return False, "forced phrase still there"
@@ -736,6 +798,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--angles", action="store_true",
                     help="multi-angle seeding: three texts per target (plain, indirect, "
                          "implied), some as replies to a user message")
+    ap.add_argument("--traps", type=int, default=0,
+                    help="hard negatives per seed batch: texts using an entry's synonym in "
+                         "another sense, which must come back without that entry")
     ap.add_argument("--max-prompt-bytes", type=int, default=MAX_PROMPT_BYTES,
                     help="split rewrite batches above this size (0 = no limit)")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -781,7 +846,8 @@ def main(argv: list[str] | None = None) -> int:
     teacher = _teacher(args)
     guard = TestGuard()
     if args.cmd == "seed":
-        kept = seed(lex, teacher, args.out, args.batches, guard, angles=args.angles)
+        kept = seed(lex, teacher, args.out, args.batches, guard, angles=args.angles,
+                    traps=args.traps)
         print(f"kept {kept} answers")
     elif args.cmd == "rewrite":
         count = rewrite(lex, index, teacher, args.out, args.limit, args.k,
@@ -790,7 +856,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         idle = 0
         while stats(args.out)["sources"] < args.target and idle < 3:
-            kept = seed(lex, teacher, args.out, 5, guard, angles=args.angles)
+            kept = seed(lex, teacher, args.out, 5, guard, angles=args.angles,
+                        traps=args.traps)
             rewrite(lex, index, teacher, args.out, 0, args.k, args.max_prompt_bytes,
                     eager=args.eager)
             idle = 0 if kept else idle + 1  # a teacher that returns nothing usable: stop

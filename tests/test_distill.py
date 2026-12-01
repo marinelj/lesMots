@@ -354,3 +354,43 @@ def test_a_common_word_target_never_enters_the_shortlist():
     source = {"id": "x", "target": common.id, "text": "That idea was not very bright."}
     chosen = distill.candidates_for(index, lex, source, 40)
     assert common.id not in [e.id for e in chosen]
+
+
+# --- upgrades (2026-12): each one is off by default, so a run can turn on one at a time ---
+
+def test_trap_seeds_need_the_synonym_and_are_offered_but_must_stay_unused(lex, tmp_path):
+    retention = lex.by_id["retention"]
+    orig = distill.trap_pool
+    distill.trap_pool = lambda pool: [retention]
+    reply = [
+        {"trap": "retention", "text": "The sponge is holding a lot of water."},  # kept
+        {"trap": "retention", "text": "The sponge is soaked."},  # no synonym: no hint
+        {"trap": "fall-back-to", "text": "We are holding the line."},  # not a trap given
+    ]
+    try:
+        distill.seed(lex, fake_teacher(reply, None), tmp_path, 1, distill.TestGuard(),
+                     traps=1)
+    finally:
+        distill.trap_pool = orig
+    rows = [r for r in distill._read(tmp_path / "sources.jsonl") if r.get("trap")]
+    assert [(r["trap"], r["target"]) for r in rows] == [("retention", None)]
+    index = CandidateIndex(lex.entries, lex.matcher)
+    cands = distill.candidates_for(index, lex, rows[0], 10)
+    assert "retention" in [e.id for e in cands]
+    # the student sees the hint...
+    assert '"holding" -> retention' in distill.student_prompt(lex, rows[0]["text"], cands)
+    # ...and the right rewrite leaves it alone
+    bad = {"rewrite": "The sponge is {{retention|retention}} a lot of water.",
+           "candidates": ["retention"]}
+    assert distill.check(lex, rows[0], bad) == (False, "fell for the trap retention")
+    good = {"rewrite": rows[0]["text"], "candidates": ["retention"]}
+    assert distill.check(lex, rows[0], good) == (True, "")
+
+
+def test_trap_prompt_lists_the_word_and_keeps_the_targets(lex):
+    targets = [lex.by_id["fall-back-to"]]
+    plain = distill.seed_prompt(targets, 1, distill.random.Random(0))
+    with_trap = distill.seed_prompt(targets, 1, distill.random.Random(0),
+                                    [(lex.by_id["retention"], "holding")])
+    assert "TRAP retention" not in plain and 'TRAP retention: the word "holding"' in with_trap
+    assert with_trap.startswith("Write 3 short texts")
