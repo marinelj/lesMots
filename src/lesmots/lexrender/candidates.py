@@ -149,6 +149,26 @@ class CandidateIndex:
                         for e in self.entries}
         self._weak = {e.id: content_words(e.definition) for e in self.entries}
 
+    def hint_similarity(self, text: str, hits: Sequence) -> list[float | None]:
+        """For each synonym hit, the cosine between the sentence it sits in and its entry
+        (phrase and definition). Low means the word is likely used in another sense
+        ("the sponge is holding water" vs "retention"). None for an entry the index
+        doesn't hold. Needs an embedder."""
+        if not self._vectors:
+            raise ValueError("hint similarity needs an embedder (--embed-model)")
+        row = {e.id: i for i, e in enumerate(self.entries)}
+        spans = [(m.start(), m.end()) for m in re.finditer(r"[^.!?\n]+[.!?]*", text)]
+        sentences = [next((text[a:b].strip() for a, b in spans if a <= h.start < b), text)
+                     for h in hits]
+        unique = sorted(set(sentences))
+        vectors = dict(zip(unique, (_unit(v) for v in self.embed(unique)))) if unique else {}
+        out: list[float | None] = []
+        for h, sentence in zip(hits, sentences):
+            i = row.get(h.entry_id)
+            out.append(None if i is None else
+                       sum(a * b for a, b in zip(vectors[sentence], self._vectors[i])))
+        return out
+
     def select(self, text: str, k: int = DEFAULT_K) -> list[EntryLike]:
         chosen: list[str] = []
         for hit in self.matcher.find(text):

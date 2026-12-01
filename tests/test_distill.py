@@ -535,3 +535,36 @@ def test_write_glosses_is_resumable_and_drops_long_ones(lex, tmp_path):
     assert distill.write_glosses(lex, lambda p, s: json.dumps(
         {line[2:].split(":")[0]: "short" for line in p.splitlines() if line.startswith("- ")}),
         path) == 0
+
+
+def _sense_embed(texts):
+    """A fake embedder with two senses: keeping customers, and everything else."""
+    return [[1.0, 0.0] if ("customer" in t or t.startswith("retention:")) else [0.0, 1.0]
+            for t in texts]
+
+
+def test_hints_in_another_sense_are_dropped_only_when_asked(lex):
+    index = CandidateIndex(lex.entries, lex.matcher, _sense_embed)
+    cands = [lex.by_id["retention"]]
+    sponge = "The sponge is holding a lot of water."
+    churn = "We are holding most customers this quarter."
+    hits = [h for h in lex.matcher.find(sponge + " " + churn) if h.entry_id == "retention"]
+    assert index.hint_similarity(sponge + " " + churn, hits) == [0.0, 1.0]
+    assert '"holding" -> retention' in distill.student_prompt(lex, sponge, cands)
+    gated = distill.student_prompt(lex, sponge, cands, index=index, hint_min=0.5)
+    assert "-> retention" not in gated
+    assert '"holding" -> retention' in distill.student_prompt(lex, churn, cands, index=index,
+                                                              hint_min=0.5)
+    with pytest.raises(ValueError):
+        distill.student_prompt(lex, sponge, cands, hint_min=0.5)
+
+
+def test_hint_calibration_labels_right_and_wrong_hints(lex):
+    from lesmots.lexrender.evaluate import hint_calibration
+
+    index = CandidateIndex(lex.entries, lex.matcher, _sense_embed)
+    cases = [{"id": "a", "text": "We are holding most customers.", "expect_any": ["retention"]},
+             {"id": "b", "text": "The sponge is holding water.", "expect_none": True}]
+    report = hint_calibration(lex, index, cases, thresholds=(0.5,))
+    assert (report["right"], report["wrong"]) == (1, 1)
+    assert report["thresholds"]["0.50"] == {"right_kept": 1, "wrong_kept": 0}

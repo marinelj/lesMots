@@ -46,6 +46,21 @@ must come back without that phrase.
 
 ``--traps N`` adds N hard negatives per seed batch: a text that uses one of an entry's
 synonyms in another sense. The student sees the synonym hint and must leave it alone.
+
+The 2026-12 upgrades are each a separate option, off by default, so one run can turn on
+one change and be compared with the last on the frozen test v3:
+
+- ``--traps N`` (seed): hard negatives, above.
+- ``--floor 2 --cap 8`` (seed, and ``--cap`` on export): coverage per entry.
+- ``--implied-strict`` / ``--no-added-words`` (export): stricter checks, see ``check``.
+- ``rewrite --sources-from A`` then ``export --agree B``: keep only links both teachers made.
+- ``--glosses FILE`` (``glosses`` writes it; export and ``evaluate run`` read it): a short
+  meaning per candidate in the student prompt.
+- ``--hint-min-sim X`` (export and ``evaluate run``, with ``--embed-model``): synonym
+  hints only in the entry's sense; ``evaluate hints`` picks X.
+
+A prompt option (``--glosses``, ``--hint-min-sim``) changes the student's prompt, so the
+model must be scored with the same option it was trained with.
 """
 
 from __future__ import annotations
@@ -63,11 +78,11 @@ from pathlib import Path
 
 from .candidates import DEFAULT_K, CandidateIndex, OllamaEmbedder, content_words, is_common
 from .evaluate import (
+    _SENTENCE_END_SPLIT,
     CASES,
     HELD_OUT,
     LEXICON,
     Lexicon,
-    _SENTENCE_END_SPLIT,
     _protected,
     _sentences,
     drop_common_markers,
@@ -435,11 +450,22 @@ def candidates_for(index: CandidateIndex, lex: Lexicon, source: dict, k: int) ->
 
 
 def student_prompt(lex: Lexicon, text: str, candidates: list,
-                   glosses: dict[str, str] | None = None) -> str:
+                   glosses: dict[str, str] | None = None,
+                   index: CandidateIndex | None = None, hint_min: float = 0.0) -> str:
     """Exactly the prompt the student model gets: the render prompt over the candidates,
-    with each candidate's short meaning when ``glosses`` is given (``--glosses``)."""
+    with each candidate's short meaning when ``glosses`` is given (``--glosses``).
+
+    With ``hint_min`` (``--hint-min-sim``), a synonym hint is shown only when the sentence
+    around the word is that close in meaning to the entry (``index`` must have an
+    embedder): "holding -> retention" for a sponge full of water is a hint to a wrong
+    answer."""
     ids = {e.id for e in candidates}
     hits = [h for h in lex.matcher.find(text) if h.kind == "synonym" and h.entry_id in ids]
+    if hint_min and hits:
+        if index is None:
+            raise ValueError("--hint-min-sim needs the candidate index and an embedder")
+        sims = index.hint_similarity(text, hits)
+        hits = [h for h, sim in zip(hits, sims) if sim is None or sim >= hint_min]
     return _prompt(text, candidates, hits, glosses)
 
 
@@ -786,7 +812,8 @@ def agree(lex: Lexicon, source: dict, a: dict, b: dict | None,
 
 
 def export(lex: Lexicon, out: Path, cap: int = 0, agree_with: Path | None = None,
-           glosses: dict[str, str] | None = None, **strict: bool) -> dict:
+           glosses: dict[str, str] | None = None, index: CandidateIndex | None = None,
+           hint_min: float = 0.0, **strict: bool) -> dict:
     """Check every rewrite and write the examples. With ``cap``, an example is dropped
     when an entry it links is already in ``cap`` kept examples; examples are taken in a
     fixed hashed order, so the choice doesn't depend on the order of the files.
@@ -794,7 +821,8 @@ def export(lex: Lexicon, out: Path, cap: int = 0, agree_with: Path | None = None
 
     ``agree_with`` is a second teacher's folder holding its rewrites of the same sources
     (``rewrite --sources-from``): only the links both teachers made are kept (``agree``).
-    ``glosses`` puts each candidate's short meaning in the student prompt.
+    ``glosses`` puts each candidate's short meaning in the student prompt, and
+    ``hint_min`` drops synonym hints in another sense (see :func:`student_prompt`).
     """
     sources = {s["id"]: s for s in _read(out / "sources.jsonl") if s["text"]}
     naturals = {r["id"]: r for r in _read(out / "natural.jsonl")}
@@ -838,7 +866,7 @@ def export(lex: Lexicon, out: Path, cap: int = 0, agree_with: Path | None = None
         example = {"messages": [
             {"role": "system", "content": SYSTEM},
             {"role": "user", "content": student_prompt(lex, source["text"], cands,
-                                                       glosses)},
+                                                       glosses, index, hint_min)},
             {"role": "assistant", "content": reply},
         ]}
         bucket = hashlib.sha256(row["id"].encode()).digest()[0] / 256
@@ -1013,6 +1041,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="JSON of entry id -> short meaning, shown in the student prompt "
                          "(export; evaluate run takes the same file); the glosses stage "
                          "writes it")
+    ap.add_argument("--hint-min-sim", type=float, default=0.0,
+                    help="export: show a synonym hint only when its sentence is this close "
+                         "to the entry (cosine, needs --embed-model; calibrate with "
+                         "evaluate hints). evaluate run takes the same option")
     ap.add_argument("--max-prompt-bytes", type=int, default=MAX_PROMPT_BYTES,
                     help="split rewrite batches above this size (0 = no limit)")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1045,10 +1077,17 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(stats(args.out), indent=2))
         return 0
     lex = Lexicon.load(args.lexicon)
+
+    def embed_index() -> CandidateIndex:
+        embed = (OllamaEmbedder(args.ollama, args.embed_model, args.out / "cache")
+                 if args.embed_model else None)
+        return CandidateIndex(lex.entries, lex.matcher, embed)
+
     if args.cmd == "export":
         print(json.dumps(export(lex, args.out, args.cap, args.agree,
                                 load_glosses(args.glosses),
-                                implied_strict=args.implied_strict,
+                                embed_index() if args.hint_min_sim else None,
+                                args.hint_min_sim, implied_strict=args.implied_strict,
                                 no_added_words=args.no_added_words), indent=2))
         report = alarm(lex, args.out)
         for flag in report["flagged"]:
@@ -1068,9 +1107,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"checked {natural(lex, critic, args.out, args.limit)} rewrites")
         return 0
 
-    embed = (OllamaEmbedder(args.ollama, args.embed_model, args.out / "cache")
-             if args.embed_model else None)
-    index = CandidateIndex(lex.entries, lex.matcher, embed)
+    index = embed_index()
     teacher = _teacher(args)
     guard = TestGuard()
     if args.cmd == "seed":
@@ -1095,6 +1132,7 @@ def main(argv: list[str] | None = None) -> int:
         rewrite(lex, index, teacher, args.out, 0, args.k, args.max_prompt_bytes,
                 eager=args.eager)
         print(json.dumps(export(lex, args.out, args.cap, None, load_glosses(args.glosses),
+                                index if args.hint_min_sim else None, args.hint_min_sim,
                                 implied_strict=args.implied_strict,
                                 no_added_words=args.no_added_words), indent=2))
     return 0
