@@ -192,8 +192,7 @@
 
 ### 1.31 `white noise process`
 * **Category**: Mathematical Statistics / Time-Series Validation
-* **Technical Definition**: A discrete-time stochastic process $\{e_t\}$ exhibiting zero mean ($\mathbb{E}[e_t] = 0$), finite constant variance ($\text{Var}(e_t) = \sigma^2$), and strictly zero serial autocovariance ($\text{Cov}(e_t, e_s) = 0$ for all $t 
-eq s$).
+* **Technical Definition**: A discrete-time stochastic process $\{e_t\}$ exhibiting zero mean ($\mathbb{E}[e_t] = 0$), finite constant variance ($\text{Var}(e_t) = \sigma^2$), and strictly zero serial autocovariance ($\text{Cov}(e_t, e_s) = 0$ for all $t \neq s$).
 * **Engineering SRE / ML Diagnostic**: In time-series forecasting (ARIMA, Prophet, LSTM), residual errors must resemble white noise. Lingering serial autocorrelation confirms the model has failed to capture systematic predictive patterns.
 * **Acoustic Relaxation Register**:
   * **White Noise**: Uniform energy across all frequencies; prominent high-frequency hiss used for sound masking.
