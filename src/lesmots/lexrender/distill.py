@@ -43,6 +43,24 @@ Entries with a "Not for" note in the lexicon get it shown to the teacher in the 
 prompt (the student's prompt is unchanged), and with ``--angles`` they also get a
 "contrast" seed: a text where the phrase looks usable but falls under the note, which
 must come back without that phrase.
+
+``--traps N`` adds N hard negatives per seed batch: a text that uses one of an entry's
+synonyms in another sense. The student sees the synonym hint and must leave it alone.
+
+The 2026-12 upgrades are each a separate option, off by default, so one run can turn on
+one change and be compared with the last on the frozen test v3:
+
+- ``--traps N`` (seed): hard negatives, above.
+- ``--floor 2 --cap 8`` (seed, and ``--cap`` on export): coverage per entry.
+- ``--implied-strict`` / ``--no-added-words`` (export): stricter checks, see ``check``.
+- ``rewrite --sources-from A`` then ``export --agree B``: keep only links both teachers made.
+- ``--glosses FILE`` (``glosses`` writes it; export and ``evaluate run`` read it): a short
+  meaning per candidate in the student prompt.
+- ``--hint-min-sim X`` (export and ``evaluate run``, with ``--embed-model``): synonym
+  hints only in the entry's sense; ``evaluate hints`` picks X.
+
+A prompt option (``--glosses``, ``--hint-min-sim``) changes the student's prompt, so the
+model must be scored with the same option it was trained with.
 """
 
 from __future__ import annotations
@@ -60,6 +78,7 @@ from pathlib import Path
 
 from .candidates import DEFAULT_K, CandidateIndex, OllamaEmbedder, content_words, is_common
 from .evaluate import (
+    _SENTENCE_END_SPLIT,
     CASES,
     HELD_OUT,
     LEXICON,
@@ -70,6 +89,7 @@ from .evaluate import (
     load_cases,
     openai_complete,
 )
+from .grade import added_words
 from .naturalness import (
     CRITIC_SYSTEM,
     add_critic_args,
@@ -106,6 +126,10 @@ ANGLE_TARGETS = 3  # targets per batch, three texts each
 ANGLE_PLAIN = 1  # plus this many texts with no target
 LEVELS = ("plain", "indirect", "implied")
 CONTRAST = "contrast"  # a seed where an entry's "Not for" case applies: it must stay unused
+# Hard negatives (``--traps N``): N texts per batch that use one of an entry's synonyms in
+# another sense ("the sponge is *holding* water" is not "retention"). The student prompt
+# then shows the synonym hint for that entry, and the right rewrite leaves it unused.
+TRAP = "trap"
 
 # The frequency alarm (``alarm``): an entry in more than this share of exported examples,
 # or used this many times more often than the median entry when offered, is listed for
@@ -114,6 +138,11 @@ CONTRAST = "contrast"  # a seed where an entry's "Not for" case applies: it must
 ALARM_SHARE = 0.02
 ALARM_RATE_X = 5.0
 ALARM_MIN_OFFERED = 40  # too few offers make the rate noise
+# Coverage (``--floor`` / ``--cap``): the 2026-11-19 data linked only 561 of the 763 v17
+# entries, while "get started with" was in 63 examples. Seeding fills entries below the
+# floor first and skips entries at the cap; export drops examples past the cap.
+FLOOR = 2
+CAP = 8
 DEFINITION_OVERLAP_MAX = 0.5  # share of the definition's key words a seed may reuse
 
 SEED_SYSTEM = "You write realistic, varied example texts for training data. Output JSON only."
@@ -164,9 +193,10 @@ class TestGuard:
 
 # --- stage 1: seed answers -----------------------------------------------------------
 
-def seed_prompt(targets: list, plain: int, rng: random.Random) -> str:
+def seed_prompt(targets: list, plain: int, rng: random.Random,
+                traps: list[tuple] = ()) -> str:
     lines = [
-        f"Write {len(targets) + plain} short texts of the kind an AI assistant writes to a "
+        f"Write {len(targets) + plain + len(traps)} short texts of the kind an AI assistant writes to a "
         "user (1 to 4 sentences each). Vary the topic, tone and form; use these forms: "
         + ", ".join(rng.sample(STYLES, 4)) + ".",
         "",
@@ -179,19 +209,23 @@ def seed_prompt(targets: list, plain: int, rng: random.Random) -> str:
         lines.append(f'- TARGET {t.id}: "{t.phrase}" means: {t.definition[:200]}')
     if plain:
         lines.append(f"Also write {plain} text(s) with no target at all (\"target\": null).")
+    lines += trap_lines(list(traps))
     lines += [
         "",
-        'Reply with only a JSON array: [{"target": "<target id or null>", "text": "..."}]',
+        ('Reply with only a JSON array: [{"target": "<target id or null>", "text": "..."}]'
+         + (' (for a TRAP text: {"trap": "<trap id>", "text": "..."})' if traps else "")),
     ]
     return "\n".join(lines)
 
 
-def angle_seed_prompt(targets: list, plain: int, rng: random.Random) -> str:
+def angle_seed_prompt(targets: list, plain: int, rng: random.Random,
+                      traps: list[tuple] = ()) -> str:
     """Three texts per target, from three angles: plain, indirect and implied wording,
     in a situation where the phrase is used rather than a restated definition. At least
     one of the three is a reply to a short user message, kept as context."""
     lines = [
-        f"Write {3 * len(targets) + plain} short texts of the kind an AI assistant writes to "
+        f"Write {3 * len(targets) + plain + len(traps)} short texts of the kind an AI "
+        "assistant writes to "
         "a user (1 to 4 sentences each). Vary the topic, tone and form; use these forms: "
         + ", ".join(rng.sample(STYLES, 4)) + ".",
         "",
@@ -220,13 +254,44 @@ def angle_seed_prompt(targets: list, plain: int, rng: random.Random) -> str:
         lines.append(f'- TARGET {t.id}: "{t.phrase}" means: {t.definition[:200]}{note}')
     if plain:
         lines.append(f"Also write {plain} text(s) with no target at all (\"target\": null).")
+    lines += trap_lines(list(traps))
     lines += [
         "",
         ('Reply with only a JSON array: [{"target": "<target id or null>", '
          '"level": "plain|indirect|implied|contrast", "user": "<user message or omit>", '
-         '"text": "..."}]'),
+         '"text": "..."}]'
+         + (' (for a TRAP text: {"trap": "<trap id>", "text": "..."})' if traps else "")),
     ]
     return "\n".join(lines)
+
+
+def trap_word(entry, rng: random.Random) -> str:
+    """One of the entry's synonyms to set a trap with: a single content word, or a short
+    phrase, that is not itself a common word (those are never linked or hinted)."""
+    words = [w for w in entry.synonyms if 0 < len(w.split()) <= 3 and not is_common(w)]
+    return rng.choice(words) if words else ""
+
+
+def trap_lines(traps: list[tuple]) -> list[str]:
+    """Instructions for the hard-negative texts: each uses the synonym, in a sense where
+    the entry's phrase would be wrong."""
+    if not traps:
+        return []
+    lines = [
+        "",
+        ("For each TRAP below, write ONE more text that uses the given word in a DIFFERENT "
+         "sense from the phrase's meaning, so that replacing the word with the phrase would "
+         "be wrong or change the facts. Use the word itself (an inflected form is fine), and "
+         "do not use the phrase."),
+    ]
+    for entry, word in traps:
+        lines.append(f'- TRAP {entry.id}: the word "{word}" (not in the sense of '
+                     f'"{entry.phrase}": {entry.definition[:160]})')
+    return lines
+
+
+def trap_pool(pool: list) -> list:
+    return [e for e in pool if trap_word(e, random.Random(e.id))]
 
 
 def definition_overlap(text: str, definition: str) -> float:
@@ -236,18 +301,67 @@ def definition_overlap(text: str, definition: str) -> float:
     return len(key & content_words(text)) / len(key) if len(key) >= 2 else 0.0
 
 
+def example_links(path: Path) -> Counter:
+    """How many examples in an exported ``train``/``valid`` JSONL link each entry."""
+    counts: Counter = Counter()
+    for ex in _read(path):
+        reply = next((m["content"] for m in ex.get("messages", [])
+                      if m["role"] == "assistant"), "")
+        counts.update({eid for eid, _ in MARKER.findall(reply)})
+    return counts
+
+
+def coverage_counts(out: Path, extra: tuple[Path, ...] = ()) -> Counter:
+    """Per entry: examples that already link it (``extra`` exports, e.g. an earlier
+    run's train.jsonl) plus the sources in ``out`` that target it."""
+    counts: Counter = Counter()
+    for path in extra:
+        counts += example_links(path)
+    counts.update(s["target"] for s in _read(out / "sources.jsonl") if s.get("target"))
+    return counts
+
+
+def pick_targets(pool: list, n: int, rng: random.Random, counts: Counter,
+                 floor: int = 0, cap: int = 0) -> list:
+    """``n`` targets: entries below ``floor`` first (fewest first, ties at random), then
+    any entry below ``cap``. An entry at the cap is never picked."""
+    open_ = [e for e in pool if not cap or counts[e.id] < cap]
+    rng.shuffle(open_)
+    under = sorted((e for e in open_ if counts[e.id] < floor), key=lambda e: counts[e.id])
+    picked = under[:n]
+    if len(picked) < n:
+        rest = [e for e in open_ if e not in picked]
+        picked += rest[: n - len(picked)]
+    return picked
+
+
+def linkable(lex: Lexicon) -> list:
+    """Entries a seed can target: short, defined, not a common word, and whose own phrase
+    the matcher resolves to them. Some can't be linked at all: in v17, "hit a snag"
+    resolves to the "blocked on [X] vs. hit a wall / hit a snag" comparison entry, so a
+    seed aimed at hit-a-snag is always rejected (13 such entries in v17). With
+    ``--floor`` those would be seeded again and again."""
+    return [e for e in lex.entries
+            if len(e.phrase.split()) <= 8 and e.definition and not is_common(e.phrase)
+            and lex.is_phrase(e.id, e.phrase)]
+
+
 def seed(lex: Lexicon, teacher: Teacher, out: Path, batches: int, guard: TestGuard,
-         seed_value: int = 0, angles: bool = False) -> int:
+         seed_value: int = 0, angles: bool = False, traps: int = 0, floor: int = 0,
+         cap: int = 0, coverage_from: tuple[Path, ...] = ()) -> int:
     """Run ``batches`` more seed batches. Returns the number of answers kept.
 
     With ``angles`` each batch has fewer targets, three texts each (see
-    ``angle_seed_prompt``), and seeds that copy the definition are dropped."""
+    ``angle_seed_prompt``), and seeds that copy the definition are dropped. ``traps`` adds
+    that many hard negatives per batch (see ``TRAP``). With ``floor`` or ``cap`` the
+    targets follow coverage (``pick_targets``) instead of a uniform draw."""
     path = out / "sources.jsonl"
     done = {r["batch"] for r in _read(path)}
     # common single words are never linked, so a seed aimed at one is always rejected
     # (139 of the 227 rejections in the 2026-11-19 run)
-    pool = [e for e in lex.entries
-            if len(e.phrase.split()) <= 8 and e.definition and not is_common(e.phrase)]
+    pool = linkable(lex)
+    trappable = trap_pool(pool) if traps else []
+    counts = coverage_counts(out, coverage_from) if (floor or cap) else Counter()
     kept = failures = 0
     batch = 0
     while batches > 0:
@@ -255,14 +369,16 @@ def seed(lex: Lexicon, teacher: Teacher, out: Path, batches: int, guard: TestGua
             batch += 1
             continue
         rng = random.Random(f"{seed_value}-{batch}")
-        if angles:
-            plain = ANGLE_PLAIN
-            targets = rng.sample(pool, ANGLE_TARGETS)
-            prompt = angle_seed_prompt(targets, plain, rng)
-        else:
-            plain = round(BATCH * PLAIN_SHARE)
-            targets = rng.sample(pool, BATCH - plain)
-            prompt = seed_prompt(targets, plain, rng)
+        plain = ANGLE_PLAIN if angles else round(BATCH * PLAIN_SHARE)
+        n = ANGLE_TARGETS if angles else BATCH - plain
+        targets = (pick_targets(pool, n, rng, counts, floor, cap) if (floor or cap)
+                   else rng.sample(pool, n))
+        # a separate generator, so adding traps leaves the batch's targets as they were
+        trap_rng = random.Random(f"{seed_value}-{batch}-trap")
+        trap_set = [(e, trap_word(e, trap_rng))
+                    for e in trap_rng.sample(trappable, min(traps, len(trappable)))]
+        prompt = (angle_seed_prompt(targets, plain, rng, trap_set) if angles
+                  else seed_prompt(targets, plain, rng, trap_set))
         try:
             items = _parse_json(teacher(prompt, SEED_SYSTEM))
             failures = 0
@@ -274,10 +390,21 @@ def seed(lex: Lexicon, teacher: Teacher, out: Path, batches: int, guard: TestGua
             continue
         rows = []
         wanted = {t.id: t for t in targets}
+        trapped = {e.id for e, _ in trap_set}
         for i, item in enumerate(items if isinstance(items, list) else []):
             if not isinstance(item, dict):
                 continue
             text = str(item.get("text") or "").strip()
+            trap = item.get("trap") or None
+            if trap:
+                if (trap in trapped and text and not guard.too_close(text)
+                        and not lex.is_phrase(trap, text)
+                        # the trap only teaches something if the student sees the hint
+                        and any(h.entry_id == trap and h.kind == "synonym"
+                                for h in lex.matcher.find(text))):
+                    rows.append({"id": f"s{batch:04d}-{i:02d}", "batch": batch,
+                                 "target": None, "trap": trap, "text": text})
+                continue
             target = item.get("target") or None
             if not text or (target and target not in wanted) or guard.too_close(text):
                 continue
@@ -308,6 +435,7 @@ def seed(lex: Lexicon, teacher: Teacher, out: Path, batches: int, guard: TestGua
             rows = [{"id": f"s{batch:04d}-empty", "batch": batch, "target": None,
                      "text": "", "empty": True}]
         _append(path, rows)
+        counts.update({r["target"] for r in rows if r.get("target")})
         kept += sum(1 for r in rows if r["text"])
         batches -= 1
         batch += 1
@@ -319,7 +447,7 @@ def seed(lex: Lexicon, teacher: Teacher, out: Path, batches: int, guard: TestGua
 def candidates_for(index: CandidateIndex, lex: Lexicon, source: dict, k: int) -> list:
     chosen = index.select(source["text"], k)
     # a contrast seed offers its entry too, so the student learns to leave it unused
-    target = source.get("target") or source.get("contrast")
+    target = source.get("target") or source.get("contrast") or source.get("trap")
     # a common single word is never linked, so it never goes on the list, even as a target
     if (target and target in lex.by_id and not is_common(lex.by_id[target].phrase)
             and all(e.id != target for e in chosen)):
@@ -331,11 +459,77 @@ def candidates_for(index: CandidateIndex, lex: Lexicon, source: dict, k: int) ->
     return chosen
 
 
-def student_prompt(lex: Lexicon, text: str, candidates: list) -> str:
-    """Exactly the prompt the student model gets: the render prompt over the candidates."""
+def student_prompt(lex: Lexicon, text: str, candidates: list,
+                   glosses: dict[str, str] | None = None,
+                   index: CandidateIndex | None = None, hint_min: float = 0.0) -> str:
+    """Exactly the prompt the student model gets: the render prompt over the candidates,
+    with each candidate's short meaning when ``glosses`` is given (``--glosses``).
+
+    With ``hint_min`` (``--hint-min-sim``), a synonym hint is shown only when the sentence
+    around the word is that close in meaning to the entry (``index`` must have an
+    embedder): "holding -> retention" for a sponge full of water is a hint to a wrong
+    answer."""
     ids = {e.id for e in candidates}
     hits = [h for h in lex.matcher.find(text) if h.kind == "synonym" and h.entry_id in ids]
-    return _prompt(text, candidates, hits)
+    if hint_min and hits:
+        if index is None:
+            raise ValueError("--hint-min-sim needs the candidate index and an embedder")
+        sims = index.hint_similarity(text, hits)
+        hits = [h for h, sim in zip(hits, sims) if sim is None or sim >= hint_min]
+    return _prompt(text, candidates, hits, glosses)
+
+
+# --- glosses: a short meaning per candidate ------------------------------------------
+
+GLOSS_SYSTEM = "You write very short dictionary glosses. Output JSON only."
+GLOSS_BATCH = 40
+GLOSS_MAX_WORDS = 10  # asked for about 8; a little over is fine, a sentence is not
+
+
+def gloss_prompt(entries: list) -> str:
+    lines = [
+        ("For each lexicon entry below, write a gloss: what it means, in at most 8 plain "
+         "words, so a reader can tell it apart from nearby entries. Do not repeat the "
+         "phrase itself, and give no example."),
+        "",
+    ]
+    lines += [f'- {e.id}: "{e.phrase}" means: {e.definition[:240]}' for e in entries]
+    lines += ["", 'Reply with only a JSON object: {"<entry id>": "<gloss>", ...}']
+    return "\n".join(lines)
+
+
+def load_glosses(path: Path | None) -> dict[str, str] | None:
+    if path is None:
+        return None
+    return json.loads(path.expanduser().read_text())
+
+
+def write_glosses(lex: Lexicon, teacher: Teacher, path: Path) -> int:
+    """Ask the teacher for a gloss of every entry that can be a candidate. Resumable: the
+    file is rewritten after each batch, and entries already glossed are skipped. Returns
+    the number of entries still without a gloss."""
+    glosses: dict[str, str] = json.loads(path.read_text()) if path.exists() else {}
+    todo = [e for e in lex.entries if e.id not in glosses and e.definition
+            and len(e.phrase.split()) <= 8 and not is_common(e.phrase)]
+    failures = 0
+    for i in range(0, len(todo), GLOSS_BATCH):
+        batch = todo[i:i + GLOSS_BATCH]
+        try:
+            reply = _parse_json(teacher(gloss_prompt(batch), GLOSS_SYSTEM))
+            failures = 0
+        except Exception as exc:
+            failures += 1
+            print(f"gloss batch at {batch[0].id}: {type(exc).__name__}: {exc}",
+                  file=sys.stderr)
+            if failures >= MAX_FAILURES:
+                raise SystemExit(EXIT_RETRY_LATER) from exc
+            continue
+        for e in batch:
+            gloss = " ".join(str((reply or {}).get(e.id) or "").split()).rstrip(".")
+            if gloss and len(gloss.split()) <= GLOSS_MAX_WORDS:
+                glosses[e.id] = gloss
+        path.write_text(json.dumps(glosses, indent=1, ensure_ascii=False, sort_keys=True))
+    return sum(1 for e in todo if e.id not in glosses)
 
 
 # Added to the teacher's rewrite instructions with ``--eager``. Only the teacher sees it:
@@ -401,15 +595,19 @@ def _batches(lex: Lexicon, items: list[tuple[dict, list]], size: int,
 
 def rewrite(lex: Lexicon, index: CandidateIndex, teacher: Teacher, out: Path,
             limit: int = 0, k: int = DEFAULT_K, max_bytes: int = 0, workers: int = 1,
-            eager: bool = False) -> int:
+            eager: bool = False, sources_from: Path | None = None) -> int:
     """Rewrite sources that have no rewrite yet. Returns how many were rewritten.
 
     ``workers`` teacher calls run at once (the grokbot gateway has 3 Grok workers).
     Results are appended as each call finishes, so a restart skips what is done.
+    ``sources_from`` reads another folder's sources (a second teacher on the same answers,
+    for ``export --agree``); they are copied into ``out`` once, so export finds them.
     """
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
     path = out / "rewrites.jsonl"
+    if sources_from is not None and not (out / "sources.jsonl").exists():
+        (out / "sources.jsonl").write_text((sources_from / "sources.jsonl").read_text())
     done = {r["id"] for r in _read(path)}
     todo = [s for s in _read(out / "sources.jsonl") if s["text"] and s["id"] not in done]
     if limit:
@@ -526,10 +724,21 @@ def _clean_reply(lex: Lexicon, rewrite_row: dict) -> str:
     return repair_markers(lex, reply, set(rewrite_row["candidates"]))
 
 
-def check(lex: Lexicon, source: dict, rewrite_row: dict) -> tuple[bool, str]:
+def check(lex: Lexicon, source: dict, rewrite_row: dict, *, implied_strict: bool = False,
+          no_added_words: bool = False) -> tuple[bool, str]:
     """Structural checks only: they can't tell a natural phrase from a forced one (the
     ``natural`` stage does that). A row the naturalness pass rewrote carries ``forced``:
-    its forced phrases must be gone, and it may end with no phrase at all."""
+    its forced phrases must be gone, and it may end with no phrase at all.
+
+    Two stricter rules, from the fix-4 review (2026-11-28), where every broken case was an
+    invented or swapped phrase:
+
+    - ``implied_strict``: an "implied" seed links its own target or nothing. In fix 4 only
+      46% of them linked the target, yet 98% linked something: the teacher squeezed in
+      whatever was offered.
+    - ``no_added_words``: outside the markers, the rewrite may not bring in content words
+      the answer didn't have (the graded scorer's "unverified" rule, ``grade.added_words``).
+      A marked sentence may change, but only by the phrase itself."""
     text = source["text"]
     reply = _clean_reply(lex, rewrite_row)
     if not reply:
@@ -551,19 +760,86 @@ def check(lex: Lexicon, source: dict, rewrite_row: dict) -> tuple[bool, str]:
     used = {eid for eid, _ in found}
     if source.get("contrast") in used:
         return False, f"used the contrast entry {source['contrast']}"
+    if source.get("trap") in used:
+        return False, f"fell for the trap {source['trap']}"
     forced = set(rewrite_row.get("forced") or [])
     if forced & used and rewrite_row.get("natural"):
         return False, "forced phrase still there"
-    if source.get("target") and not found and not forced:
+    implied = implied_strict and source.get("level") == "implied"
+    if implied and used - {source.get("target")}:
+        return False, "implied seed linked another entry"
+    if no_added_words:
+        added = added_words(text, reply)
+        if added:
+            return False, "added words: " + ", ".join(added[:5])
+    if source.get("target") and not found and not forced and not implied:
         return False, "no phrase used"
     return True, ""
 
 
-def export(lex: Lexicon, out: Path) -> dict:
+def valid_links(lex: Lexicon, row: dict) -> set[str]:
+    """The entries a rewrite links with a valid marker (an offered entry, its phrase)."""
+    offered = set(row.get("candidates") or [])
+    return {eid for eid, words in MARKER.findall(_clean_reply(lex, row))
+            if eid in offered and lex.is_phrase(eid, words)}
+
+
+def strip_links(reply: str, text: str, keep: set[str]) -> str | None:
+    """``reply`` with every sentence that links an entry outside ``keep`` put back as the
+    answer's own sentence. Sentences are matched by position, so this needs the same
+    number of sentences in both; None when it can't be done (a different count, or one
+    sentence linking a kept entry and a dropped one)."""
+    pieces = [p for p in _SENTENCE_END_SPLIT.split(reply) if p and p.strip()]
+    originals = [p for p in _SENTENCE_END_SPLIT.split(text) if p and p.strip()]
+    if len(pieces) != len(originals):
+        return None
+    for piece, original in zip(pieces, originals):
+        ids = {eid for eid, _ in MARKER.findall(piece)}
+        if ids - keep:
+            if ids & keep:
+                return None
+            reply = reply.replace(piece, original, 1)
+    return reply
+
+
+def agree(lex: Lexicon, source: dict, a: dict, b: dict | None,
+          **strict: bool) -> tuple[dict | None, str]:
+    """Two teachers' rewrites of one answer -> one rewrite that links only the entries
+    both linked, or None and why. Tries, in turn: teacher A's rewrite as it is, teacher
+    B's, and A's with the sentences of the other links put back."""
+    if b is None:
+        return None, "no second opinion"
+    agreed = valid_links(lex, a) & valid_links(lex, b)
+    for row in (a, b):
+        if valid_links(lex, row) == agreed and check(lex, source, row, **strict)[0]:
+            return row, ""
+    stripped = strip_links(_clean_reply(lex, a), source["text"], agreed)
+    if stripped is not None:
+        row = {**a, "rewrite": stripped}
+        ok, why = check(lex, source, row, **strict)
+        return (row, "") if ok else (None, f"teachers disagree ({why})")
+    return None, "teachers disagree"
+
+
+def export(lex: Lexicon, out: Path, cap: int = 0, agree_with: Path | None = None,
+           glosses: dict[str, str] | None = None, index: CandidateIndex | None = None,
+           hint_min: float = 0.0, **strict: bool) -> dict:
+    """Check every rewrite and write the examples. With ``cap``, an example is dropped
+    when an entry it links is already in ``cap`` kept examples; examples are taken in a
+    fixed hashed order, so the choice doesn't depend on the order of the files.
+    ``strict`` passes ``implied_strict`` / ``no_added_words`` on to :func:`check`.
+
+    ``agree_with`` is a second teacher's folder holding its rewrites of the same sources
+    (``rewrite --sources-from``): only the links both teachers made are kept (``agree``).
+    ``glosses`` puts each candidate's short meaning in the student prompt, and
+    ``hint_min`` drops synonym hints in another sense (see :func:`student_prompt`).
+    """
     sources = {s["id"]: s for s in _read(out / "sources.jsonl") if s["text"]}
     naturals = {r["id"]: r for r in _read(out / "natural.jsonl")}
-    train, valid, rejected = [], [], []
+    passed, train, valid, rejected = [], [], [], []
     seen: set[str] = set()
+    second = ({r["id"]: r for r in _read(agree_with / "rewrites.jsonl")}
+              if agree_with else None)
     for row in _read(out / "rewrites.jsonl"):
         nat = naturals.get(row["id"])
         if nat and nat.get("forced"):
@@ -575,24 +851,44 @@ def export(lex: Lexicon, out: Path) -> dict:
         source = sources.get(row["id"])
         if source is None or source["text"] in seen:
             continue
-        ok, why = check(lex, source, row)
+        if second is not None:
+            agreed, why = agree(lex, source, row, second.get(row["id"]), **strict)
+            ok = agreed is not None
+            row = agreed or row
+        else:
+            ok, why = check(lex, source, row, **strict)
         if not ok:
             rejected.append({"id": row["id"], "why": why, "rewrite": row.get("rewrite")})
             continue
         seen.add(source["text"])
+        passed.append((row, source))
+    linked: Counter = Counter()
+    for row, source in sorted(passed, key=lambda p: hashlib.sha256(
+            p[0]["id"].encode()).hexdigest()) if cap else passed:
+        reply = _clean_reply(lex, row)
+        used = {eid for eid, _ in MARKER.findall(reply)}
+        if cap and any(linked[eid] >= cap for eid in used):
+            rejected.append({"id": row["id"], "why": "entry over the cap",
+                             "rewrite": row.get("rewrite")})
+            continue
+        linked.update(used)
         cands = [lex.by_id[i] for i in row["candidates"] if i in lex.by_id]
         example = {"messages": [
             {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": student_prompt(lex, source["text"], cands)},
-            {"role": "assistant",
-             "content": _clean_reply(lex, row)},
+            {"role": "user", "content": student_prompt(lex, source["text"], cands,
+                                                       glosses, index, hint_min)},
+            {"role": "assistant", "content": reply},
         ]}
         bucket = hashlib.sha256(row["id"].encode()).digest()[0] / 256
         (valid if bucket < VALID_SHARE else train).append(example)
     for name, rows in (("train", train), ("valid", valid), ("rejected", rejected)):
         (out / f"{name}.jsonl").write_text(
             "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
-    return {"train": len(train), "valid": len(valid), "rejected": len(rejected)}
+    pool = linkable(lex)
+    return {"train": len(train), "valid": len(valid), "rejected": len(rejected),
+            "entries_linked": sum(1 for e in pool if linked[e.id]),
+            "entries_below_floor": sum(1 for e in pool if linked[e.id] < FLOOR),
+            "most_linked": linked.most_common(3)}
 
 
 def stats(out: Path) -> dict:
@@ -736,6 +1032,28 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--angles", action="store_true",
                     help="multi-angle seeding: three texts per target (plain, indirect, "
                          "implied), some as replies to a user message")
+    ap.add_argument("--traps", type=int, default=0,
+                    help="hard negatives per seed batch: texts using an entry's synonym in "
+                         "another sense, which must come back without that entry")
+    ap.add_argument("--floor", type=int, default=0,
+                    help=f"seed entries with fewer than this many examples first (e.g. {FLOOR})")
+    ap.add_argument("--cap", type=int, default=0,
+                    help=f"never seed an entry with this many examples, and drop exported "
+                         f"examples past it (e.g. {CAP})")
+    ap.add_argument("--coverage-from", type=Path, action="append", default=[],
+                    help="exported JSONL whose links count toward --floor/--cap (repeatable)")
+    ap.add_argument("--implied-strict", action="store_true",
+                    help="export: an implied seed links its target or nothing")
+    ap.add_argument("--no-added-words", action="store_true",
+                    help="export: reject rewrites that add content words outside markers")
+    ap.add_argument("--glosses", type=Path, default=None,
+                    help="JSON of entry id -> short meaning, shown in the student prompt "
+                         "(export; evaluate run takes the same file); the glosses stage "
+                         "writes it")
+    ap.add_argument("--hint-min-sim", type=float, default=0.0,
+                    help="export: show a synonym hint only when its sentence is this close "
+                         "to the entry (cosine, needs --embed-model; calibrate with "
+                         "evaluate hints). evaluate run takes the same option")
     ap.add_argument("--max-prompt-bytes", type=int, default=MAX_PROMPT_BYTES,
                     help="split rewrite batches above this size (0 = no limit)")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -744,14 +1062,21 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("rewrite", help="stage 2: rewrite source answers")
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--workers", type=int, default=1, help="teacher calls at once")
+    p.add_argument("--sources-from", type=Path, default=None,
+                   help="rewrite another folder's sources (a second teacher, for "
+                        "export --agree)")
     p = sub.add_parser("run", help="stages 1 and 2 in turn until --target sources exist")
     p.add_argument("--target", type=int, default=3000)
-    sub.add_parser("export", help="stage 3: check rewrites, write train/valid JSONL")
+    p = sub.add_parser("export", help="stage 3: check rewrites, write train/valid JSONL")
+    p.add_argument("--agree", type=Path, default=None,
+                   help="a second teacher's folder: keep only links both teachers made")
     sub.add_parser("stats", help="counts so far")
     p = sub.add_parser("natural", help="stage 2b: undo forced phrases (the critic is "
                                        "--critic-*, or the teacher if none is given)")
     p.add_argument("--limit", type=int, default=0)
     sub.add_parser("alarm", help="entries the data overuses (likely forced phrases)")
+    sub.add_parser("glosses", help="the teacher writes a short meaning per entry into "
+                                   "--glosses")
     add_critic_args(ap)
     args = ap.parse_args(argv)
 
@@ -761,8 +1086,18 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(stats(args.out), indent=2))
         return 0
     lex = Lexicon.load(args.lexicon)
+
+    def embed_index() -> CandidateIndex:
+        embed = (OllamaEmbedder(args.ollama, args.embed_model, args.out / "cache")
+                 if args.embed_model else None)
+        return CandidateIndex(lex.entries, lex.matcher, embed)
+
     if args.cmd == "export":
-        print(json.dumps(export(lex, args.out), indent=2))
+        print(json.dumps(export(lex, args.out, args.cap, args.agree,
+                                load_glosses(args.glosses),
+                                embed_index() if args.hint_min_sim else None,
+                                args.hint_min_sim, implied_strict=args.implied_strict,
+                                no_added_words=args.no_added_words), indent=2))
         report = alarm(lex, args.out)
         for flag in report["flagged"]:
             print(f"alarm: {flag['phrase']} ({flag['id']}): {flag['why']}", file=sys.stderr)
@@ -770,33 +1105,45 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "alarm":
         print(json.dumps(alarm(lex, args.out), indent=2))
         return 0
+    if args.cmd == "glosses":
+        if args.glosses is None:
+            raise SystemExit("give --glosses FILE to write to")
+        missing = write_glosses(lex, _teacher(args), args.glosses.expanduser())
+        print(f"glosses in {args.glosses}; {missing} entries still without one")
+        return 0 if not missing else EXIT_RETRY_LATER
     if args.cmd == "natural":
         critic = make_critic(args) or _teacher(args)
         print(f"checked {natural(lex, critic, args.out, args.limit)} rewrites")
         return 0
 
-    embed = (OllamaEmbedder(args.ollama, args.embed_model, args.out / "cache")
-             if args.embed_model else None)
-    index = CandidateIndex(lex.entries, lex.matcher, embed)
+    index = embed_index()
     teacher = _teacher(args)
     guard = TestGuard()
     if args.cmd == "seed":
-        kept = seed(lex, teacher, args.out, args.batches, guard, angles=args.angles)
+        kept = seed(lex, teacher, args.out, args.batches, guard, angles=args.angles,
+                    traps=args.traps, floor=args.floor, cap=args.cap,
+                    coverage_from=tuple(args.coverage_from))
         print(f"kept {kept} answers")
     elif args.cmd == "rewrite":
         count = rewrite(lex, index, teacher, args.out, args.limit, args.k,
-                        args.max_prompt_bytes, args.workers, args.eager)
+                        args.max_prompt_bytes, args.workers, args.eager,
+                        args.sources_from and args.sources_from.expanduser())
         print(f"rewrote {count}")
     else:
         idle = 0
         while stats(args.out)["sources"] < args.target and idle < 3:
-            kept = seed(lex, teacher, args.out, 5, guard, angles=args.angles)
+            kept = seed(lex, teacher, args.out, 5, guard, angles=args.angles,
+                        traps=args.traps, floor=args.floor, cap=args.cap,
+                        coverage_from=tuple(args.coverage_from))
             rewrite(lex, index, teacher, args.out, 0, args.k, args.max_prompt_bytes,
                     eager=args.eager)
             idle = 0 if kept else idle + 1  # a teacher that returns nothing usable: stop
         rewrite(lex, index, teacher, args.out, 0, args.k, args.max_prompt_bytes,
                 eager=args.eager)
-        print(json.dumps(export(lex, args.out), indent=2))
+        print(json.dumps(export(lex, args.out, args.cap, None, load_glosses(args.glosses),
+                                index if args.hint_min_sim else None, args.hint_min_sim,
+                                implied_strict=args.implied_strict,
+                                no_added_words=args.no_added_words), indent=2))
     return 0
 
 

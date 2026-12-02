@@ -192,6 +192,33 @@ def shortlist_recall(index, cases: list[dict], ks: list[int]) -> dict:
     return out
 
 
+def hint_calibration(lex: Lexicon, index, cases: list[dict],
+                     thresholds: Iterable[float] = (0.3, 0.35, 0.4, 0.45, 0.5, 0.55,
+                                                    0.6, 0.65, 0.7)) -> dict:
+    """Every synonym hint in the cases, labelled right (its entry is expected) or wrong
+    (the case expects another entry or none), with how many of each a threshold keeps.
+    Pick the ``--hint-min-sim`` that drops most wrong hints and few right ones."""
+    right: list[float] = []
+    wrong: list[float] = []
+    rows = []
+    for case in cases:
+        hits = [h for h in lex.matcher.find(case["text"]) if h.kind == "synonym"]
+        if not hits:
+            continue
+        expected = set(case.get("expect_any") or [])
+        for h, sim in zip(hits, index.hint_similarity(case["text"], hits)):
+            if sim is None:
+                continue
+            ok = h.entry_id in expected
+            (right if ok else wrong).append(sim)
+            rows.append({"id": case["id"], "word": h.text, "entry": h.entry_id,
+                         "right": ok, "sim": round(sim, 3)})
+    table = {f"{t:.2f}": {"right_kept": sum(s >= t for s in right),
+                          "wrong_kept": sum(s >= t for s in wrong)} for t in thresholds}
+    return {"right": len(right), "wrong": len(wrong), "thresholds": table,
+            "hints": sorted(rows, key=lambda r: r["sim"])}
+
+
 def load_cases(path: Path = CASES, split: str | None = None) -> list[dict]:
     cases = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
     return [c for c in cases if split in (None, "all") or c["split"] == split]
@@ -424,6 +451,12 @@ def main(argv: list[str] | None = None) -> int:
                    help="Ollama server for --embed-model")
     p.add_argument("--embed-cache", type=Path, default=EMBED_CACHE,
                    help="folder for cached entry vectors")
+    p.add_argument("--glosses", type=Path, default=None,
+                   help="with --candidates: entry id -> short meaning JSON, as in training "
+                        "(distill --glosses)")
+    p.add_argument("--hint-min-sim", type=float, default=0.0,
+                   help="with --candidates and --embed-model: drop synonym hints whose "
+                        "sentence is less similar to the entry, as in training")
     p.add_argument("--repair", action="store_true",
                    help="repair half-right markers after the model (repair_markers)")
     p.add_argument("--samples", type=int, default=1,
@@ -447,6 +480,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--ollama", default="http://127.0.0.1:11434")
     p.add_argument("--embed-cache", type=Path, default=EMBED_CACHE,
                    help="folder for cached entry vectors")
+
+    p = sub.add_parser("hints", help="calibrate --hint-min-sim: similarity of each "
+                                     "synonym hint, split by right and wrong hints")
+    p.add_argument("--embed-model", required=True, help="e.g. nomic-embed-text")
+    p.add_argument("--ollama", default="http://127.0.0.1:11434")
+    p.add_argument("--embed-cache", type=Path, default=EMBED_CACHE)
 
     p = sub.add_parser("prompt", help="print the prompt a model gets for one case")
     p.add_argument("case_id")
@@ -480,6 +519,14 @@ def main(argv: list[str] | None = None) -> int:
                                           [int(k) for k in args.k.split(",")]), indent=2))
         return 0
 
+    if args.cmd == "hints":
+        from .candidates import CandidateIndex, OllamaEmbedder
+
+        index = CandidateIndex(lex.entries, lex.matcher,
+                               OllamaEmbedder(args.ollama, args.embed_model, args.embed_cache))
+        print(json.dumps(hint_calibration(lex, index, cases), indent=2))
+        return 0
+
     if args.cmd == "run":
         if not (args.base_url and args.model):
             raise SystemExit("--base-url and --model are required (or LESMOTS_API_BASE/MODEL)")
@@ -489,14 +536,17 @@ def main(argv: list[str] | None = None) -> int:
         prompt = None
         if args.candidates:
             from .candidates import CandidateIndex, OllamaEmbedder
-            from .distill import student_prompt
+            from .distill import load_glosses, student_prompt
 
             # the embedder is Ollama's, not the model server's (mlx_lm.server has none)
             embed = (OllamaEmbedder(args.ollama, args.embed_model, args.embed_cache)
                      if args.embed_model else None)
             index = CandidateIndex(lex.entries, lex.matcher, embed)
+            glosses = load_glosses(args.glosses)
+
             def prompt(text: str) -> str:
-                return student_prompt(lex, text, index.select(text, args.candidates))
+                return student_prompt(lex, text, index.select(text, args.candidates),
+                                      glosses, index, args.hint_min_sim)
         sample = (openai_complete(args.base_url, args.model, args.api_key,
                                   temperature=args.temperature) if args.samples > 1 else None)
         results = run(lex, chosen, openai_complete(args.base_url, args.model, args.api_key),

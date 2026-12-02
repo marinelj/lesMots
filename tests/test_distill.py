@@ -354,3 +354,224 @@ def test_a_common_word_target_never_enters_the_shortlist():
     source = {"id": "x", "target": common.id, "text": "That idea was not very bright."}
     chosen = distill.candidates_for(index, lex, source, 40)
     assert common.id not in [e.id for e in chosen]
+
+
+# --- upgrades (2026-12): each one is off by default, so a run can turn on one at a time ---
+
+def test_trap_seeds_need_the_synonym_and_are_offered_but_must_stay_unused(lex, tmp_path):
+    retention = lex.by_id["retention"]
+    orig = distill.trap_pool
+    distill.trap_pool = lambda pool: [retention]
+    reply = [
+        {"trap": "retention", "text": "The sponge is holding a lot of water."},  # kept
+        {"trap": "retention", "text": "The sponge is soaked."},  # no synonym: no hint
+        {"trap": "fall-back-to", "text": "We are holding the line."},  # not a trap given
+    ]
+    try:
+        distill.seed(lex, fake_teacher(reply, None), tmp_path, 1, distill.TestGuard(),
+                     traps=1)
+    finally:
+        distill.trap_pool = orig
+    rows = [r for r in distill._read(tmp_path / "sources.jsonl") if r.get("trap")]
+    assert [(r["trap"], r["target"]) for r in rows] == [("retention", None)]
+    index = CandidateIndex(lex.entries, lex.matcher)
+    cands = distill.candidates_for(index, lex, rows[0], 10)
+    assert "retention" in [e.id for e in cands]
+    # the student sees the hint...
+    assert '"holding" -> retention' in distill.student_prompt(lex, rows[0]["text"], cands)
+    # ...and the right rewrite leaves it alone
+    bad = {"rewrite": "The sponge is {{retention|retention}} a lot of water.",
+           "candidates": ["retention"]}
+    assert distill.check(lex, rows[0], bad) == (False, "fell for the trap retention")
+    good = {"rewrite": rows[0]["text"], "candidates": ["retention"]}
+    assert distill.check(lex, rows[0], good) == (True, "")
+
+
+def test_trap_prompt_lists_the_word_and_keeps_the_targets(lex):
+    targets = [lex.by_id["fall-back-to"]]
+    plain = distill.seed_prompt(targets, 1, distill.random.Random(0))
+    with_trap = distill.seed_prompt(targets, 1, distill.random.Random(0),
+                                    [(lex.by_id["retention"], "holding")])
+    assert "TRAP retention" not in plain and 'TRAP retention: the word "holding"' in with_trap
+    assert with_trap.startswith("Write 3 short texts")
+
+
+def test_pick_targets_fills_the_floor_first_and_skips_capped_entries(lex):
+    pool = lex.entries[:30]
+    counts = distill.Counter({e.id: 5 for e in pool})
+    counts[pool[3].id] = 0
+    counts[pool[7].id] = 1
+    for e in pool[10:]:
+        counts[e.id] = 8  # at the cap
+    picked = distill.pick_targets(pool, 4, distill.random.Random(1), counts, floor=2, cap=8)
+    ids = [e.id for e in picked]
+    assert ids[:2] == [pool[3].id, pool[7].id]
+    assert all(counts[i] < 8 for i in ids) and len(set(ids)) == 4
+
+
+def test_export_cap_drops_examples_past_it(lex, tmp_path):
+    text = "If the cache is down, we use the database instead. Item {}."
+    sources = [{"id": f"s{i}", "batch": 0, "target": "fall-back-to",
+                "text": text.format(i)} for i in range(5)]
+    rewrites = [{"id": s["id"], "candidates": ["fall-back-to"],
+                 "rewrite": s["text"].replace("use the database instead",
+                                              "{{fall-back-to|fall back to}} the database")}
+                for s in sources]
+    distill._append(tmp_path / "sources.jsonl", sources)
+    distill._append(tmp_path / "rewrites.jsonl", rewrites)
+    counts = distill.export(lex, tmp_path, cap=2)
+    assert counts["train"] + counts["valid"] == 2 and counts["rejected"] == 3
+    assert counts["most_linked"] == [("fall-back-to", 2)]
+    assert distill.example_links(tmp_path / "train.jsonl")["fall-back-to"] <= 2
+    assert distill.export(lex, tmp_path)["rejected"] == 0  # no cap: all kept
+
+
+def test_implied_seeds_link_their_target_or_nothing(lex):
+    source = {"text": "If the cache is down, we use the database instead.",
+              "target": "fall-back-to", "level": "implied"}
+    other = {"rewrite": "If the cache is down, we {{degrade-gracefully|degrade gracefully}}.",
+             "candidates": ["fall-back-to", "degrade-gracefully"]}
+    nothing = {"rewrite": source["text"], "candidates": ["fall-back-to"]}
+    assert distill.check(lex, source, nothing) == (False, "no phrase used")  # old rule
+    assert distill.check(lex, source, nothing, implied_strict=True) == (True, "")
+    assert distill.check(lex, source, other, implied_strict=True) == (
+        False, "implied seed linked another entry")
+    plain = {**source, "level": "plain"}
+    assert distill.check(lex, plain, nothing, implied_strict=True) == (False, "no phrase used")
+
+
+def test_no_added_words_rejects_new_content_outside_markers(lex):
+    source = {"text": "If the cache is down, we use the database instead.",
+              "target": "fall-back-to"}
+    padded = {"rewrite": "If the cache is down, we {{fall-back-to|fall back to}} the "
+                         "replica database.", "candidates": ["fall-back-to"]}
+    clean = {"rewrite": "If the cache is down, we {{fall-back-to|fall back to}} the database.",
+             "candidates": ["fall-back-to"]}
+    assert distill.check(lex, source, padded) == (True, "")  # old rule lets it through
+    assert distill.check(lex, source, padded, no_added_words=True) == (
+        False, "added words: replica")
+    assert distill.check(lex, source, clean, no_added_words=True) == (True, "")
+
+
+TWO = ("If the cache is down, we use the database instead. "
+       "Then we slowly turn features off.")
+LINKED_A = ("If the cache is down, we {{fall-back-to|fall back to}} the database. "
+            "Then we {{degrade-gracefully|degrade gracefully}}.")
+LINKED_B = ("If the cache is down, we {{fall-back-to|fall back to}} the database. "
+            "Then we slowly turn features off.")
+
+
+def _row(rewrite):
+    return {"id": "s1", "rewrite": rewrite, "candidates": ["fall-back-to",
+                                                           "degrade-gracefully"]}
+
+
+def test_agree_keeps_only_links_both_teachers_made(lex):
+    source = {"id": "s1", "text": TWO, "target": "fall-back-to"}
+    # A linked one more than B: B's rewrite is exactly the agreed set
+    row, why = distill.agree(lex, source, _row(LINKED_A), _row(LINKED_B))
+    assert (row["rewrite"], why) == (LINKED_B, "")
+    # B failed its own checks but agreed on fall-back-to: A's other sentence is put back
+    broken_b = _row("The cache is down. We {{fall-back-to|fall back to}} the database. "
+                    "Then we slowly turn features off.")
+    row, _ = distill.agree(lex, source, _row(LINKED_A), broken_b)
+    assert distill._clean_reply(lex, row) == LINKED_B
+    # no overlap on a target seed: nothing agreed, so no phrase, so rejected
+    only_b = _row("If the cache is down, we use the database instead. "
+                  "Then we {{degrade-gracefully|degrade gracefully}}.")
+    row, why = distill.agree(lex, source, _row(LINKED_B), only_b)
+    assert row is None and why.startswith("teachers disagree")
+    assert distill.agree(lex, source, _row(LINKED_A), None) == (None, "no second opinion")
+
+
+def test_strip_links_needs_matching_sentences():
+    assert distill.strip_links(LINKED_A, TWO, {"fall-back-to"}) == LINKED_B
+    assert distill.strip_links(LINKED_A, TWO, set()) == TWO
+    assert distill.strip_links("One. " + LINKED_A, TWO, set()) is None
+
+
+def test_export_agree_and_second_teacher_reads_the_first_ones_sources(lex, index, tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    distill._append(a / "sources.jsonl", [{"id": "s1", "batch": 0, "target": "fall-back-to",
+                                           "text": TWO}])
+    distill.rewrite(lex, index, fake_teacher(None, lambda i: LINKED_A), a)
+    distill.rewrite(lex, index, fake_teacher(None, lambda i: LINKED_B), b, sources_from=a)
+    assert distill._read(b / "sources.jsonl") == distill._read(a / "sources.jsonl")
+    counts = distill.export(lex, a, agree_with=b)
+    assert counts["train"] + counts["valid"] == 1
+    example = (distill._read(a / "train.jsonl") or distill._read(a / "valid.jsonl"))[0]
+    assert example["messages"][2]["content"] == LINKED_B
+
+
+def test_glosses_add_a_meaning_column_only_when_given(lex):
+    cands = [lex.by_id["fall-back-to"], lex.by_id["degrade-gracefully"]]
+    plain = distill.student_prompt(lex, "we use the database instead", cands)
+    glossed = distill.student_prompt(lex, "we use the database instead", cands,
+                                     {"fall-back-to": "switch to a backup option"})
+    assert "LEXICON (id | phrase):" in plain and "| meaning" not in plain
+    assert "LEXICON (id | phrase | meaning):" in glossed
+    assert "fall-back-to | Fall back to ... | switch to a backup option" in glossed
+    assert "degrade-gracefully | degrade gracefully\n" in glossed  # no gloss: two columns
+
+
+def test_write_glosses_is_resumable_and_drops_long_ones(lex, tmp_path):
+    calls = []
+
+    def teacher(prompt, system):
+        assert system == distill.GLOSS_SYSTEM
+        ids = [line[2:].split(":")[0] for line in prompt.splitlines() if line.startswith("- ")]
+        calls.append(len(ids))
+        return json.dumps({i: ("one two three four five six seven eight nine ten eleven"
+                               if i == ids[0] else f"meaning of {i}.") for i in ids})
+
+    path = tmp_path / "glosses.json"
+    missing = distill.write_glosses(lex, teacher, path)
+    glosses = json.loads(path.read_text())
+    assert missing == len(calls)  # the first of each batch was too long
+    assert glosses["fall-back-to"] == "meaning of fall-back-to"
+    calls.clear()
+    assert distill.write_glosses(lex, lambda p, s: json.dumps(
+        {line[2:].split(":")[0]: "short" for line in p.splitlines() if line.startswith("- ")}),
+        path) == 0
+
+
+def _sense_embed(texts):
+    """A fake embedder with two senses: keeping customers, and everything else."""
+    return [[1.0, 0.0] if ("customer" in t or t.startswith("retention:")) else [0.0, 1.0]
+            for t in texts]
+
+
+def test_hints_in_another_sense_are_dropped_only_when_asked(lex):
+    index = CandidateIndex(lex.entries, lex.matcher, _sense_embed)
+    cands = [lex.by_id["retention"]]
+    sponge = "The sponge is holding a lot of water."
+    churn = "We are holding most customers this quarter."
+    hits = [h for h in lex.matcher.find(sponge + " " + churn) if h.entry_id == "retention"]
+    assert index.hint_similarity(sponge + " " + churn, hits) == [0.0, 1.0]
+    assert '"holding" -> retention' in distill.student_prompt(lex, sponge, cands)
+    gated = distill.student_prompt(lex, sponge, cands, index=index, hint_min=0.5)
+    assert "-> retention" not in gated
+    assert '"holding" -> retention' in distill.student_prompt(lex, churn, cands, index=index,
+                                                              hint_min=0.5)
+    with pytest.raises(ValueError):
+        distill.student_prompt(lex, sponge, cands, hint_min=0.5)
+
+
+def test_hint_calibration_labels_right_and_wrong_hints(lex):
+    from lesmots.lexrender.evaluate import hint_calibration
+
+    index = CandidateIndex(lex.entries, lex.matcher, _sense_embed)
+    cases = [{"id": "a", "text": "We are holding most customers.", "expect_any": ["retention"]},
+             {"id": "b", "text": "The sponge is holding water.", "expect_none": True}]
+    report = hint_calibration(lex, index, cases, thresholds=(0.5,))
+    assert (report["right"], report["wrong"]) == (1, 1)
+    assert report["thresholds"]["0.50"] == {"right_kept": 1, "wrong_kept": 0}
+
+
+def test_entries_shadowed_by_another_heading_are_never_seed_targets(lex):
+    # "hit a snag" resolves to the comparison entry "blocked on [X] vs. ... hit a snag"
+    assert lex.matcher.resolve("hit a snag") != "hit-a-snag"
+    ids = {e.id for e in distill.linkable(lex)}
+    assert "hit-a-snag" not in ids and "fall-back-to" in ids

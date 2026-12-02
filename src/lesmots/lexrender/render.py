@@ -72,8 +72,14 @@ def _default_complete(prompt: str, system: str, max_tokens: int) -> str:
     return llm._call(prompt, system=system, max_tokens=max_tokens)
 
 
-def _prompt(text: str, entries: list[Entry], synonym_hits: list[Match]) -> str:
-    index = "\n".join(f"{e.id} | {e.phrase}" for e in entries
+def _prompt(text: str, entries: list[Entry], synonym_hits: list[Match],
+            glosses: dict[str, str] | None = None) -> str:
+    """``glosses`` (entry id -> a short meaning, about 8 words) adds a third column to the
+    lexicon, so a model with a short candidate list can tell close entries apart. The
+    dedicated model's prompt uses it when it was trained with it; serving is unchanged."""
+    index = "\n".join(f"{e.id} | {e.phrase}"
+                      + (f" | {glosses[e.id]}" if glosses and glosses.get(e.id) else "")
+                      for e in entries
                       if len(e.phrase.split()) <= MAX_INDEX_WORDS and not is_common(e.phrase))
     lines = [
         ("Rewrite the ANSWER below so it uses as many phrases from the LEXICON as fit. "
@@ -90,7 +96,7 @@ def _prompt(text: str, entries: list[Entry], synonym_hits: list[Match]) -> str:
         "Do not change anything inside code blocks or inline code. Output only the "
         "rewritten answer, with no preamble."),
         "",
-        "LEXICON (id | phrase):",
+        "LEXICON (id | phrase | meaning):" if glosses else "LEXICON (id | phrase):",
         index,
         "",
     ]
