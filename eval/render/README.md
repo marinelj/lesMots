@@ -42,7 +42,7 @@ A fixed test set for the model behind remote render, so Codex, a stock local mod
   The same rules as v1 apply: never train on these sentences (distill's `TestGuard`
   reads every held-out file), and never edit a case except to fix its answer key. Score
   it with `--cases eval/render/test-v2.jsonl --split test`.
-- `test-v3.jsonl` (planned, December 2026): a more discriminative test. By 2026-11-30 every
+- `test-v3.jsonl` (frozen 2026-12-02 after Marine reviewed the answer key): a more discriminative test. By 2026-11-30 every
   trained model (Mots-14B v1, Qwen3.8-27B, the 32B, fix 4) passed the same 79 of the 94 v2
   cases, so v2 [can't tell](https://github.com/marinelj/lesMots/blob/main/lexicon/lexicon.md#313-you-cant-tell-a-from-b)
   a better model from a tie. v3 is built from a candidate pool of
@@ -51,7 +51,12 @@ A fixed test set for the model behind remote render, so Codex, a stock local mod
   the cases the models don't all get right, and is graded with `grade.py` (below). Half of
   it is public here; the other half stays
   [held-out](https://github.com/marinelj/lesMots/blob/main/lexicon/lexicon.md#4418-held-out)
-  in the private data repo, and distill reads it through `LEXRENDER_HELD_OUT`. Never build
+  in the private data repo, and distill reads it through `LEXRENDER_HELD_OUT`. The frozen set
+  has 373 cases: 189 here and 184 held out, alternating within each kind and tier so the
+  halves match in mix. It holds 259 cases the four models disagree on, 58 they all miss the
+  same way (each one audited) and 56 easy anchors. Codex and Grok audited every answer key;
+  10 contested cases were dropped and 32 near-miss traps moved from `forbid` to `accept`.
+  Its entry ids all exist in lexicon v17, which the reference scores use. Never build
   training seeds from v3 cases or from a model's v3 failures: that is
   [leakage](https://github.com/marinelj/lesMots/blob/main/lexicon/lexicon.md#4248-leakage)
   even when no sentence is copied. Cases may carry `expect_all` (several phrases),
