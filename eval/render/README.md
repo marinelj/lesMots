@@ -60,10 +60,18 @@ A fixed test set for the model behind remote render, so Codex, a stock local mod
   Grade replies on three levels, so a wrong link costs more than a missed one: 1 (right),
   0.5 (safe miss), 0 (wrong: a broken check, a forbidden phrase, or a phrase forced into a
   case where none belongs). A reply that adds content words outside its markers is
-  `unverified` and earns at most 0.5 until a reviewer rules on it (`--meaning`):
+  `unverified` and earns at most 0.5 until a reviewer rules on it (`--meaning`).
+  `grade judge` asks a critic model two things: whether a link the key doesn't name is
+  forced (the key outranks the judge on entries it names), and which facts a reply drops
+  or changes ("a two-hour window" becoming "a window"). A reply with a dropped fact is
+  wrong (`dropped`), so always score v3 with the judge's rulings file:
 
       python -m lesmots.lexrender.grade score --cases eval/render/test-v3.jsonl \
           --outputs run.jsonl --out run-graded.jsonl
+      python -m lesmots.lexrender.grade judge --cases eval/render/test-v3.jsonl \
+          run-graded.jsonl --rulings rulings.jsonl --critic-codex-url URL
+      python -m lesmots.lexrender.grade score --cases eval/render/test-v3.jsonl \
+          --outputs run.jsonl --meaning rulings.jsonl --out run-graded.jsonl
       python -m lesmots.lexrender.grade compare a-graded.jsonl b-graded.jsonl
       python -m lesmots.lexrender.grade disagree a-graded.jsonl b-graded.jsonl ...
 

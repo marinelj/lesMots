@@ -16,6 +16,13 @@ meaning, so it is ``unverified`` and earns at most 0.5 until a reviewer (Marine,
 model) rules on it. A ``meaning`` file of ``{"id", "reply", "ok": true|false}`` rows holds
 those rulings: ``ok`` restores the normal grade, ``false`` makes it 0.
 
+The facts guard catches the opposite slip: a reply that drops a fact ("a two-hour
+window" becoming "a window", "the null byte" becoming "the byte"). Any reply whose
+visible words lose a content word of the answer goes to a facts judge (``grade judge``),
+which lists the facts the rewrite drops or changes. A reply with a dropped fact is wrong
+(``dropped``), whatever it links. Without a facts ruling the grade is unchanged, so score
+a run with ``--meaning`` set to the judge's rulings file.
+
 Case fields on top of v2's (``id``, ``kind``, ``text``, ``expect_any``, ``expect_none``):
 
 - ``expect_all``: several phrases belong; the grade is 0.5 + 0.5 x the share linked. An
@@ -96,14 +103,27 @@ def added_words(text: str, reply: str) -> list[str]:
     return sorted(_content(outside) - _content(text))
 
 
+def visible(reply: str) -> str:
+    """The reply as a reader sees it: each marker replaced by its words."""
+    return MARKER.sub(lambda m: m.group(2), reply or "")
+
+
+def dropped_words(text: str, reply: str) -> list[str]:
+    """Content words (stemmed) of the answer that the reply no longer shows anywhere,
+    marker words included. A phrase that stands in for the answer's words drops them
+    legitimately, so these only flag a reply for the facts judge."""
+    return sorted(_content(text) - _content(visible(reply)))
+
+
 def grade(lex: Lexicon, case: dict, reply: str, meaning_ok: bool | None = None,
-          forced: list[str] | None = None) -> dict:
+          forced: list[str] | None = None, dropped: list[str] | None = None) -> dict:
     """Grade one reply: the v1/v2 checks plus ``grade``, ``verdict`` and the reasons.
 
     ``meaning_ok`` is a reviewer's ruling on a reply that adds words (None = no ruling).
     ``forced`` is the meaning judge's list of linked entries that don't fit (None = not
     judged): any forced link the key doesn't name makes the reply wrong, and a judged
-    reply with none forced counts as meaning kept."""
+    reply with none forced counts as meaning kept. ``dropped`` is the facts judge's list
+    of facts the reply drops or changes (None = not judged): any makes the reply wrong."""
     reply = drop_common_markers(lex, (reply or "").strip())
     base = score(lex, {**case, "expect_any": [], "expect_none": False}, reply)
     used = base["used"]
@@ -138,6 +158,8 @@ def grade(lex: Lexicon, case: dict, reply: str, meaning_ok: bool | None = None,
             case.get("forbid", [])) else "forbidden")
     elif added and meaning_ok is False:
         g, verdict = WRONG, "changed"
+    elif dropped:
+        g, verdict = WRONG, "dropped"
     elif case.get("expect_none"):
         g, verdict = RIGHT, "right"
     elif targets:
@@ -149,7 +171,8 @@ def grade(lex: Lexicon, case: dict, reply: str, meaning_ok: bool | None = None,
     if added and meaning_ok is None and g > MISS:
         g, verdict = MISS, "unverified"
     return {"id": case["id"], "kind": case["kind"], "grade": g, "verdict": verdict,
-            "used": used, "wrong": wrong, "added": added, "hit": hit,
+            "used": used, "wrong": wrong, "added": added,
+            "dropped": dropped_words(case["text"], reply), "facts": dropped or [], "hit": hit,
             "checks": base["checks"], "bad_markers": base["bad_markers"],
             "stray": base["stray"], "section": case.get("section"),
             "exposure": case.get("exposure")}
@@ -212,6 +235,65 @@ def judge_replies(lex: Lexicon, items: list[tuple[str, str, str]], critic, *,
                 if isinstance(verdicts, list) and len(verdicts) == len(marks):
                     out[key] = [e for (e, _), v in zip(marks, verdicts, strict=True)
                                 if str(v).strip().lower() == "forced"]
+    return out
+
+
+FACTS_SYSTEM = (
+    "You check rewrites for a language-learning tool. A rewrite links phrases from the "
+    "reader's lexicon into a text, and it must keep every fact of the text. Output JSON only."
+)
+
+FACTS_QUESTION = (
+    "For each item, compare the REWRITE with the ORIGINAL and list every fact the rewrite "
+    "drops or changes: a number, amount, duration, size, name, place, time, condition, "
+    "negation, or a qualifier such as \"only\", \"about\", \"never\" or \"at least\". "
+    "Words inside {{entry-id|words}} markers are part of the rewrite. A phrase that says "
+    "the same thing in other words keeps the fact. Do not list changes of style, tone, word "
+    "order or emphasis. Quote each dropped fact in the ORIGINAL's words, at most five words "
+    "each. Give an empty list when every fact is kept."
+)
+
+
+def to_check_facts(case: dict, result: dict) -> bool:
+    """A reply needs the facts judge when its visible words lose a content word of the
+    answer and it isn't already wrong."""
+    return result["grade"] > WRONG and bool(result.get("dropped"))
+
+
+def facts_prompt(items: list[tuple[str, str, str]]) -> str:
+    parts = [FACTS_QUESTION, "",
+             'Reply with only a JSON object: {"<id>": {"dropped": ["<original words>", ...]}, ...}']
+    for item_id, original, reply in items:
+        parts += ["", f"=== ITEM {item_id} ===", "ORIGINAL:", original, "REWRITE:", reply]
+    return "\n".join(parts)
+
+
+def judge_facts(items: list[tuple[str, str, str]], critic, *, batch: int = 8,
+                workers: int = 4) -> dict[str, list[str]]:
+    """Ask the critic which facts each ``(key, original, reply)`` drops; returns ``{key:
+    dropped facts}``. Items the critic skips or answers malformed get no ruling."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from .naturalness import _parse_json
+
+    chunks = [items[i:i + batch] for i in range(0, len(items), batch)]
+
+    def ask(chunk):
+        try:
+            return chunk, _parse_json(critic(facts_prompt(chunk), FACTS_SYSTEM))
+        except Exception as exc:  # no ruling for this chunk; rerun to fill it in
+            print(f"facts judge failed on {len(chunk)} items: {type(exc).__name__}: {exc}",
+                  file=sys.stderr)
+            return chunk, {}
+
+    out: dict[str, list[str]] = {}
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for chunk, data in pool.map(ask, chunks):
+            for key, _original, _reply in chunk:
+                found = data.get(key) if isinstance(data, dict) else None
+                facts = found.get("dropped") if isinstance(found, dict) else None
+                if isinstance(facts, list) and all(isinstance(f, str) for f in facts):
+                    out[key] = [f.strip() for f in facts if f.strip()]
     return out
 
 
@@ -288,11 +370,13 @@ def main(argv: list[str] | None = None) -> int:
                    help='JSONL with "id" and "reply" for each case')
     p.add_argument("--repair", action="store_true", help="repair_markers before grading")
     p.add_argument("--meaning", type=Path,
-                   help='rulings: {"id", "reply", "ok"} from a reviewer or '
-                        '{"id", "reply", "forced"} from grade judge')
+                   help='rulings: {"id", "reply", "ok"} from a reviewer, or '
+                        '{"id", "reply", "forced"} and {"id", "reply", "dropped"} '
+                        'from grade judge')
     p.add_argument("--out", type=Path)
 
-    p = sub.add_parser("judge", help="ask a critic model about links the key doesn't name")
+    p = sub.add_parser("judge", help="ask a critic model about links the key doesn't name "
+                       "and about facts a reply drops")
     p.add_argument("--cases", type=Path, required=True)
     p.add_argument("graded", type=Path, nargs="+", help="graded runs (grade score --out)")
     p.add_argument("--rulings", type=Path, required=True,
@@ -329,35 +413,51 @@ def main(argv: list[str] | None = None) -> int:
         if critic is None:
             raise SystemExit("judge needs --critic-codex-url or --critic-base-url")
         old = _read(args.rulings) if args.rulings.exists() else []
-        done = {(r["id"], r["reply"].strip()) for r in old}
-        todo, meta = [], {}
+        done = {(r["id"], r["reply"].strip()) for r in old if "forced" in r}
+        done_facts = {(r["id"], r["reply"].strip()) for r in old if "dropped" in r}
+        todo, meta, ftodo, fmeta = [], {}, [], {}
         for path in args.graded:
             for r in _read(path):
                 case = cases.get(r["id"])
                 key = (r["id"], (r.get("reply") or "").strip())
-                if case and key not in done and key not in meta.values() and to_judge(case, r):
+                if not case:
+                    continue
+                if key not in done and key not in meta.values() and to_judge(case, r):
                     meta[str(len(todo))] = key
                     todo.append((str(len(todo)), case["text"], key[1]))
-        print(f"{len(todo)} replies to judge", file=sys.stderr)
+                if key not in done_facts and key not in fmeta.values() and to_check_facts(
+                        case, r):
+                    fmeta[str(len(ftodo))] = key
+                    ftodo.append((str(len(ftodo)), case["text"], key[1]))
+        print(f"{len(todo)} replies to judge for links, {len(ftodo)} for facts",
+              file=sys.stderr)
         forced = judge_replies(lex, todo, critic, batch=args.batch, workers=args.workers)
+        facts = judge_facts(ftodo, critic, batch=args.batch, workers=args.workers)
         with args.rulings.open("a") as f:
             for k, f_ids in forced.items():
                 cid, reply = meta[k]
                 f.write(json.dumps({"id": cid, "reply": reply, "forced": f_ids},
                                    ensure_ascii=False) + "\n")
+            for k, lost in facts.items():
+                cid, reply = fmeta[k]
+                f.write(json.dumps({"id": cid, "reply": reply, "dropped": lost},
+                                   ensure_ascii=False) + "\n")
         print(json.dumps({"asked": len(todo), "ruled": len(forced),
-                          "with_forced": sum(bool(v) for v in forced.values())}, indent=2))
+                          "with_forced": sum(bool(v) for v in forced.values()),
+                          "facts_asked": len(ftodo), "facts_ruled": len(facts),
+                          "with_dropped": sum(bool(v) for v in facts.values())}, indent=2))
         return 0
     rows = _read(args.meaning) if args.meaning else []
     rulings = {(r["id"], r["reply"].strip()): r["ok"] for r in rows if "ok" in r}
     judged = {(r["id"], r["reply"].strip()): r["forced"] for r in rows if "forced" in r}
+    lost = {(r["id"], r["reply"].strip()): r["dropped"] for r in rows if "dropped" in r}
     results = []
     for r in _read(args.outputs):
         if r["id"] in cases:
             reply = repair_markers(lex, r["reply"]) if args.repair else r["reply"]
             key = (r["id"], (reply or "").strip())
             results.append({**grade(lex, cases[r["id"]], reply, rulings.get(key),
-                                    judged.get(key)), "reply": reply})
+                                    judged.get(key), lost.get(key)), "reply": reply})
     if args.out:
         args.out.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in results))
     print(json.dumps(summarize(results), indent=2))

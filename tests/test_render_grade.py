@@ -117,3 +117,32 @@ def test_judge_replies_reads_verdicts_and_skips_malformed(lex):
 
     out = grade.judge_replies(lex, items, critic, batch=8, workers=1)
     assert out == {"0": ["fall-back-to"]}  # item 1 has 2 markers but 1 verdict: no ruling
+
+
+def test_dropped_facts(lex):
+    case = {"id": "d", "kind": "paraphrase", "split": "test", "expect_any": ["fall-back-to"],
+            "text": "If the cache is unavailable for two hours, the service uses the database."}
+    kept = ("If the cache is unavailable for two hours, the service "
+            "{{fall-back-to|falls back to}} the database.")
+    lost = "If the cache is unavailable, the service {{fall-back-to|falls back to}} the database."
+    # "uses" goes too: the phrase stands in for it, so only the judge can tell
+    assert grade.dropped_words(case["text"], lost) == ["hour", "two", "use"]
+    r = grade.grade(lex, case, lost)
+    assert r["grade"] == 1.0 and grade.to_check_facts(case, r)  # no ruling: grade unchanged
+    assert grade.grade(lex, case, lost, dropped=["for two hours"])["verdict"] == "dropped"
+    assert grade.grade(lex, case, lost, dropped=["for two hours"])["grade"] == 0.0
+    assert grade.grade(lex, case, kept, dropped=[])["grade"] == 1.0
+    assert grade.grade(lex, case, case["text"])["dropped"] == []
+
+
+def test_judge_facts_reads_lists_and_skips_malformed():
+    import json as _json
+    items = [("0", "a two-hour window", "a window"), ("1", "b", "b"), ("2", "c", "c")]
+
+    def critic(prompt, system):
+        assert "=== ITEM 2 ===" in prompt and system == grade.FACTS_SYSTEM
+        return _json.dumps({"0": {"dropped": ["two-hour"]}, "1": {"dropped": []},
+                            "2": {"dropped": "none"}})
+
+    assert grade.judge_facts(items, critic, batch=8, workers=1) == {
+        "0": ["two-hour"], "1": []}
