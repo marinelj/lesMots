@@ -244,13 +244,17 @@ FACTS_SYSTEM = (
 )
 
 FACTS_QUESTION = (
-    "For each item, compare the REWRITE with the ORIGINAL and list every fact the rewrite "
-    "drops or changes: a number, amount, duration, size, name, place, time, condition, "
-    "negation, or a qualifier such as \"only\", \"about\", \"never\" or \"at least\". "
-    "Words inside {{entry-id|words}} markers are part of the rewrite. A phrase that says "
-    "the same thing in other words keeps the fact. Do not list changes of style, tone, word "
-    "order or emphasis. Quote each dropped fact in the ORIGINAL's words, at most five words "
-    "each. Give an empty list when every fact is kept."
+    "For each item, compare the REWRITE with the ORIGINAL and list every fact a reader of "
+    "the rewrite can no longer recover: a number, amount, duration, size, name, place, "
+    "time, who did what to what, a condition or negation, or a qualifier whose loss changes "
+    "the claim (\"only\", \"never\", \"at least\", \"completely\"). Words inside "
+    "{{entry-id|words}} markers are part of the rewrite. An idiom or phrase that conveys the "
+    "same information in other words keeps the fact, even when it is more figurative: "
+    "\"right away\" becoming \"in a flash\" keeps it, and so does \"you don't need to "
+    "act on it\" becoming \"I wouldn't worry about it\". \"A 30-minute call\" becoming "
+    "\"a call\" drops \"30-minute\". Do not list changes of style, tone, word order, "
+    "emphasis or register. Quote each dropped fact in the ORIGINAL's words, at most five "
+    "words each. Give an empty list when every fact is kept."
 )
 
 
