@@ -146,3 +146,13 @@ def test_judge_facts_reads_lists_and_skips_malformed():
 
     assert grade.judge_facts(items, critic, batch=8, workers=1) == {
         "0": ["two-hour"], "1": []}
+
+
+def test_v3_public_half_is_well_formed(lex):
+    cases = evaluate.load_cases(evaluate.TEST_V3)
+    assert len(cases) == 189 and len({c["id"] for c in cases}) == 189
+    for c in cases:
+        assert c["split"] == "test" and c["kind"] and c["text"].strip()
+        named = [x for k in ("expect_any", "expect_all", "accept", "forbid")
+                 for t in c.get(k, []) for x in t.split("|")]
+        assert all(x in lex.by_id for x in named), c["id"]
