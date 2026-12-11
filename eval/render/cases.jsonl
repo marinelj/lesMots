@@ -199,5 +199,6 @@
 {"id": "syn-verdict", "kind": "synonym", "text": "The jury's judgment was not guilty.", "expect_any": ["verdict"], "source": "lexicon 4.211", "split": "test"}
 {"id": "syn-versatile", "kind": "synonym", "text": "This adaptable tool can be used for both cooking and cleaning.", "expect_any": ["versatile"], "source": "lexicon 4.270", "split": "dev"}
 {"id": "syn-virtual", "kind": "synonym", "text": "The students attended a simulated meeting with their teacher.", "expect_any": ["virtual"], "source": "lexicon 4.292", "split": "dev"}
+{"id": "syn-with-all-due-respect", "kind": "synonym", "text": "Respectfully, shipping this schema change without a rollback plan is too risky.", "expect_any": ["with-all-due-respect"], "source": "lexicon 1.185", "split": "dev"}
 {"id": "syn-wrestle", "kind": "synonym", "text": "He used to grapple in high school and won several championships.", "expect_any": ["wrestle"], "source": "lexicon 4.264", "split": "dev"}
 {"id": "syn-write-up", "kind": "synonym", "text": "The staff engineer published a comprehensive **post-mortem report** breaking down the root causes of our connection pool exhaustion incident.", "expect_any": ["write-up"], "source": "lexicon 4.427", "split": "dev"}
