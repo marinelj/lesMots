@@ -1,7 +1,7 @@
-# Universal Lexicon & Knowledge Base for AI Agents (v27 Compilation)
+# Universal Lexicon & Knowledge Base for AI Agents (v29 Compilation)
 > **Agent Ingestion Directive**: This specification serves as the universal lexicon, terminology reference, and communication standard across all agent interactions. It encapsulates domain vocabulary, technical collocations, rhetorical sentence patterns, and system design idioms. Spaced-repetition metadata and multilingual artifacts have been completely purged to ensure zero ambiguity and maximum token efficiency. Ingest this document to align your tone, explanations, and code review feedback with these standards.
 
-## 1. High-Impact Idioms & Architecture Lexicon (183 Items)
+## 1. High-Impact Idioms & Architecture Lexicon (186 Items)
 
 ### 1.1 `in the trenches`
 * **Category**: Idiom / Engineering Culture
@@ -1406,7 +1406,31 @@
 * **Collocations**: `put a floor on sth`, `enforce a floor on the mix`, `set a floor on compute allocations`
 * **Example**: *"To keep the retrieval benchmark robust against edge cases, we enforced a floor on the mix so that adversarial queries always make up at least 10% of every test batch."*
 
-## 2. Professional & Idiomatic Phrases (191 Items)
+### 1.184 `first-person perspective`
+* **Category**: Game Design & Narrative
+* **Phonetics**: /ˌfɜːrst ˈpɜːr.sən pərˈspek.tɪv/ (US) · /ˌfɜːst ˈpɜː.sən pəˈspek.tɪv/ (UK)
+* **Definition**: First-person point of view. The player or reader sees the world directly through the protagonist's own eyes; the protagonist usually does not appear on screen (or shows only hands or a weapon). Often used to deepen identification with the character and immersion.
+* **Synonyms**: `first-person view (FPV)`, `subjective camera`, `first-person POV`
+* **Collocations**: `from a first-person perspective`, `first-person journey`, `first-person shooter (FPS)`
+* **Example**: *"The game is played from a first-person perspective, so the protagonist never appears on screen."*
+
+### 1.185 `with all due respect`
+* **Category**: Workplace & Diplomatic Pragmatics
+* **Phonetics**: /wɪð ɔːl djuː rɪˈspekt/ (UK) · /wɪð ɔːl duː rɪˈspekt/ (US)
+* **Definition**: Forgive my bluntness / if I may be so bold / I beg to differ. A polite lead-in before voicing disagreement, a rebuttal or criticism (`due` means "owed, proper"). In modern workplace communication, when the tone is firm or a flat "no" follows, it easily reads as "courtesy first, then the attack" or as condescending.
+* **Synonyms**: `respectfully`, `if I may be candid`, `no disrespect intended`
+* **Collocations**: `with all due respect, I disagree`, `with all due respect to [someone]`, `beg to differ`
+* **Example**: *"With all due respect, shipping this schema change without a rollback plan is too risky."*
+
+### 1.186 `per my last email`
+* **Category**: Workplace & Diplomatic Pragmatics
+* **Phonetics**: /pɜːr maɪ lɑːst ˈiː.meɪl/ (UK) · /pɝː maɪ læst ˈiː.meɪl/ (US)
+* **Definition**: As I said in my previous email / see my last email. On the surface it politely cites an earlier email, but in English workplace culture it often carries a passive-aggressive reminder (the subtext is usually "I already spelled this out clearly"). To stay purely neutral and polite, use `as mentioned in my previous email` instead.
+* **Synonyms**: `as mentioned in my previous email`, `following up on my earlier note`, `as previously stated`
+* **Collocations**: `as per my last email`, `per our earlier discussion`, `per the attached spec`
+* **Example**: *"Per my last email, the API keys will be rotated at midnight UTC—please update your config before then."*
+
+## 2. Professional & Idiomatic Phrases (193 Items)
 
 ### 2.1 `accidental patterns`
 * **Definition**: Patterns that appear by chance, not by design or intention.
@@ -2362,6 +2386,18 @@
 * **Collocations**: `invite spurious substitutions`, `eliminate spurious substitutions`, `penalize spurious substitutions`
 * **Example / Usage**: *"Unconstrained prompt hints invite spurious substitutions like 'perceive' and 'absence', distorting otherwise clean training samples."*
 
+### 2.192 `erode trust in`
+* **Definition**: /ɪˈroʊd trʌst ɪn/ (UK: /ɪˈrəʊd trʌst ɪn/) — to gradually weaken / wear away trust in something. `erode` first means "to wear away, to weather"; in product reviews, PR and team communication it describes a problem (such as stutter, data errors or a lack of transparency) that slowly uses up users' or colleagues' trust.
+* **Synonyms**: `undermine confidence in`, `weaken trust in`, `diminish credibility`
+* **Collocations**: `gradually erode trust in [quality / the brand]`, `severely erode user trust`, `rebuild / restore trust`
+* **Example / Usage**: *"Long, awkward pauses in the video feel jarring to listeners and erode trust in the overall production quality."*
+
+### 2.193 `if any`
+* **Definition**: /ɪf ˈen.i/ — if there are any / if there is any at all (even a little). Usually placed at the end of a sentence as an aside (after a comma), or right after a noun, to stay objective and neutral: it asks about or checks whether something exists while clearly leaving room for "there may be none at all", so the question does not presuppose it.
+* **Synonyms**: `if at all`, `should any exist`
+* **Collocations**: `Tell me which one has [X], if any.`, `few, if any, [items]`, `little, if any, [impact / difference]`
+* **Example / Usage**: *"The same sentence plays three times. Tell me which playback has the ending buzz, if any."*
+
 ## 3. Structural Framing & Sentence Patterns (71 Items)
 
 ### 3.1 `I’m not much of a ...`
@@ -2773,7 +2809,7 @@
 * **Template**: `"Gate [High-Risk Action] behind [Strict Criterion], or drop [Action] altogether to preserve system invariants."`
 * **Exemplar**: `"Gate hint generation behind semantic embedding similarity with the target definition, or suppress hints entirely to avoid triggering spurious substitutions."`
 
-## 4. Technical & Core Lexicon (486 Items)
+## 4. Technical & Core Lexicon (488 Items)
 
 ### 4.1 `prestige`
 * **Definition**: It means people respect and admire someone or something because it is important or successful.
@@ -5543,6 +5579,18 @@
 * **Synonyms**: `native fluency`, `natural flow`, `stylistic authenticity`
 * **Collocations**: `improve idiomaticity`, `idiomaticity and flow`, `optimize for idiomaticity`
 * **Example**: The primary goal of our evaluation prompt is to elevate the model's idiomaticity while eliminating awkward translationese.
+
+### 4.487 `eerie`
+* **Definition**: /ˈɪr.i/ (UK: /ˈɪə.ri/) — (adjective, *eerier / eeriest*) gloomy / strange / spine-chilling. Mostly describes an atmosphere, sound, light or setting that gives an unexplained unease or a supernatural strangeness, without necessarily any graphic or gory scene.
+* **Synonyms**: `uncanny`, `creepy`, `sinister`, `spooky`
+* **Collocations**: `an eerie silence`, `eerie glow`, `eerie atmosphere`, `eerie and unsettling`
+* **Example**: As you adjust the palette, the bright hallway shifts into an eerie, dimly lit corridor.
+
+### 4.488 `unsettling`
+* **Definition**: /ʌnˈset.lɪŋ/ — (adjective) disturbing / giving you the creeps / shaking your composure. Usually runs deeper than `nervous`: something leaves a faint sense that "something is off" and takes away your feeling of solid ground. Often paired with `eerie` for suspense, horror or dream themes.
+* **Synonyms**: `disconcerting`, `disturbing`, `unnerving`, `troubling`
+* **Collocations**: `deeply unsettling`, `an unsettling feeling`, `eerie and unsettling`
+* **Example**: The sudden shift in color tone creates an unsettling sense that something is watching you.
 
 ## 5. Architectural Case Excerpts & Data Engineering Standards (27 Items)
 
