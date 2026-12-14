@@ -1,7 +1,7 @@
-# Universal Lexicon & Knowledge Base for AI Agents (v29 Compilation)
+# Universal Lexicon & Knowledge Base for AI Agents (v30 Compilation)
 > **Agent Ingestion Directive**: This specification serves as the universal lexicon, terminology reference, and communication standard across all agent interactions. It encapsulates domain vocabulary, technical collocations, rhetorical sentence patterns, and system design idioms. Spaced-repetition metadata and multilingual artifacts have been completely purged to ensure zero ambiguity and maximum token efficiency. Ingest this document to align your tone, explanations, and code review feedback with these standards.
 
-## 1. High-Impact Idioms & Architecture Lexicon (186 Items)
+## 1. High-Impact Idioms & Architecture Lexicon (190 Items)
 
 ### 1.1 `in the trenches`
 * **Category**: Idiom / Engineering Culture
@@ -1430,7 +1430,39 @@
 * **Collocations**: `as per my last email`, `per our earlier discussion`, `per the attached spec`
 * **Example**: *"Per my last email, the API keys will be rotated at midnight UTC—please update your config before then."*
 
-## 2. Professional & Idiomatic Phrases (193 Items)
+### 1.187 `you brought this on yourself`
+* **Category**: Idiom / Accountability & Pushback
+* **Phonetics**: /juː brɔːt ðɪs ɒn jɔːˈself/ (UK) · /juː brɔːt ðɪs ɑːn jʊrˈself/ (US)
+* **Definition**: This is your own doing / you made your own trouble. Carries more cause-and-effect logic than a bare "serves you right": it stresses that the other person's current predicament comes entirely from their own earlier decisions or actions.
+* **Synonyms**: `have only yourself to blame`, `ask for it`, `reap what you sow`
+* **Collocations**: `bring this on yourself`, `bring trouble on oneself`, `have only yourself to blame`
+* **Example**: *"You skipped all the integration tests before Friday's deploy—honestly, you brought this on yourself."*
+
+### 1.188 `serves you right`
+* **Category**: Idiom / Casual Spoken English
+* **Phonetics**: /sɜːvz juː raɪt/ (UK) · /sɝːvz juː raɪt/ (US)
+* **Definition**: You had it coming / tough luck (just deserts). The most common spoken way to say "you deserved that"; the subject `It` is usually dropped, and friends often use it with a touch of glee or teasing.
+* **Synonyms**: `you deserved it`, `you had it coming`, `you asked for it`
+* **Collocations**: `It serves you right (for doing something).`, `serves him right`, `serves them right`
+* **Example**: *"Serves you right for pushing directly to `main` without a code review!"*
+
+### 1.189 `you deserve it` / `you deserved it`
+* **Category**: Idiom / Dual-Tone Expression
+* **Phonetics**: /juː dɪˈzɜːv ɪt/ (UK) · /juː dɪˈzɝːv ɪt/ (US)
+* **Definition**: You earned it / you had it coming (praise or blame, depending on context). In a positive context it means "well deserved, you've earned this reward"; in a negative one it means "you reaped what you sowed". Note that `deserve` takes a direct object and is not used in the passive (❌ *be deserved*).
+* **Synonyms**: `have it coming`, `earn it`, `get what you deserve`
+* **Collocations**: `deserve a break`, `deserve better`, `get what you deserve`
+* **Example**: *"After ignoring three memory-leak warnings, you deserved that pager alert."*
+
+### 1.190 `you asked for it`
+* **Category**: Idiom / Casual Warning & Retort
+* **Phonetics**: /juː ɑːskt fɔːr ɪt/ (UK) · /juː æskt fɔːr ɪt/ (US)
+* **Definition**: You brought this on yourself / you went looking for trouble / since you insist (don't blame me). Used both afterwards, to say someone suffered the consequences of their own choice, and beforehand, just before hitting back or granting someone's stubborn request.
+* **Synonyms**: `you brought this on yourself`, `be asking for trouble`, `you had it coming`
+* **Collocations**: `be asking for trouble`, `ask for it`, `ask for trouble`
+* **Example**: *"I warned you not to refactor the whole auth module overnight—you asked for it."*
+
+## 2. Professional & Idiomatic Phrases (196 Items)
 
 ### 2.1 `accidental patterns`
 * **Definition**: Patterns that appear by chance, not by design or intention.
@@ -2397,6 +2429,24 @@
 * **Synonyms**: `if at all`, `should any exist`
 * **Collocations**: `Tell me which one has [X], if any.`, `few, if any, [items]`, `little, if any, [impact / difference]`
 * **Example / Usage**: *"The same sentence plays three times. Tell me which playback has the ending buzz, if any."*
+
+### 2.194 `locked in`
+* **Definition**: /lɒkt ɪn/ (UK) · /lɑːkt ɪn/ (US) — Settled, fixed, no longer changing. Very common in engineering architecture, product scheduling and partnership terms: a plan, parameter or schedule has been finalized (avoid *is fixed*, which is easily read as "the bug was repaired").
+* **Synonyms**: `finalized`, `nailed down`, `settled`
+* **Collocations**: `be locked in`, `lock in a date`, `lock in the scope`, `lock in pricing`
+* **Example / Usage**: *"Our dream-clip generation pipeline is locked in now—we won't be changing the workflow before launch."*
+
+### 2.195 `nail down`
+* **Definition**: /neɪl daʊn/ (UK & US) — Settle completely, pin the details down, make concrete. More vivid than `decide`: it pictures vague or open details being fixed in place one by one. Common for finalizing requirement details, timelines or technical plans.
+* **Synonyms**: `finalize`, `lock down`, `pin down`, `hammer out`
+* **Collocations**: `nail down the details`, `nail down a timeline`, `nail down the specs`, `hard to nail down`
+* **Example / Usage**: *"We've nailed down our dream-clip generation pipeline after testing three different models."*
+
+### 2.196 `go so far as to say [that...]`
+* **Definition**: /ɡəʊ səʊ fɑːr əz tə seɪ/ (UK) · /ɡoʊ soʊ fɑːr əz tə seɪ/ (US) — Even go as far as saying... / not quite willing to say... (usually negative: `wouldn't go so far as to say`). Used in discussions and reviews to keep a judgment measured: you don't endorse the current state, but you stop short of an extreme verdict (avoid the error *go that far that...*).
+* **Synonyms**: `go as far as saying`, `put it that strongly`, `call it [unacceptable]`
+* **Collocations**: `I wouldn't go so far as to say [that...]`, `go so far as to [do something]`, `I wouldn't go that far.`
+* **Example / Usage**: *"I wouldn't go so far as to say they're unacceptable, though I'd still like to get them fixed."*
 
 ## 3. Structural Framing & Sentence Patterns (71 Items)
 
