@@ -193,3 +193,13 @@ def test_keep_facts_prefers_the_reply_that_keeps_a_detail(lex):
     assert evaluate.judge(lex, text, kept) == evaluate.judge(lex, text, lost)
     assert evaluate.judge(lex, text, kept, keep_facts=True) > evaluate.judge(lex, text, lost,
                                                                             keep_facts=True)
+
+
+def test_keep_samples_stores_every_reply(lex, cases):
+    case = cases["para-01"]
+    good = ("If the cache is unavailable, the service will {{fall-back-to|fall back to}} "
+            "the database.")
+    [result] = evaluate.run(lex, [case], lambda p, s: case["text"], lambda p: p,
+                            sample=lambda p, s: good, samples=3, keep_samples=True)
+    assert result["samples_replies"] == [case["text"], good, good]
+    assert result["reply"] == good
