@@ -333,8 +333,27 @@ def repair_markers(lex: Lexicon, reply: str) -> str:
     return MARKER.sub(fix, reply or "")
 
 
+def lost_words(lex: Lexicon, text: str, reply: str) -> list[str]:
+    """Content words (stemmed) of the answer that the reply no longer shows, once the
+    words a linked entry stands for (its phrase, aliases and synonyms, not its definition)
+    are set aside. "quickly uses the database instead" -> "{{fall-back-to|falls back to}} the
+    database" loses "quickly"; "quickly {{fall-back-to|falls back to}} the database" keeps
+    it. Words the entry's phrase or synonyms carry don't count as lost."""
+    from .candidates import content_words
+
+    shown = content_words(MARKER.sub(lambda m: m.group(2), reply or ""))
+    covered: set[str] = set()
+    for eid, _words in MARKER.findall(reply or ""):
+        entry = lex.by_id.get(eid)
+        if entry is not None:
+            # not the definition: "subtle" is defined as "very slight and not easy to
+            # notice", yet "slight" (an amount) is not what "subtle" says (Marine, 2026-12-15)
+            covered |= content_words(" ".join([entry.phrase, *entry.aliases, *entry.synonyms]))
+    return sorted(content_words(text) - shown - covered)
+
+
 def judge(lex: Lexicon, text: str, reply: str,
-          critic: Critic | None = None) -> tuple[int, ...]:
+          critic: Critic | None = None, keep_facts: bool = False) -> tuple[int, ...]:
     """Rank a reply without knowing the expected answer: first the checks that need no
     answer key (valid markers, unchanged unmarked sentences, protected text, length),
     then the number of valid phrases. Used to pick the best of several samples.
@@ -342,14 +361,22 @@ def judge(lex: Lexicon, text: str, reply: str,
     With a ``critic`` (the guardrail), fewest forced phrases breaks ties *after* phrase
     count (Marine's order, 2026-11-28: exposure first). Among replies with the same number
     of phrases, the one with fewer phrases a fluent writer wouldn't pick wins. The critic
-    is only asked about replies that pass every structural check."""
+    is only asked about replies that pass every structural check.
+
+    With ``keep_facts`` (the fact guard, 2026-12-15), fewest :func:`lost_words` breaks
+    ties after phrase count and before the critic: among replies with as many phrases,
+    the one that keeps more of the answer's details wins (a qualifier, number or name kept
+    next to the phrase rather than swallowed by it)."""
     result = score(lex, {"id": "", "kind": "", "split": "", "text": text}, reply)
     ok = sum(result["checks"].values())
+    rank: tuple[int, ...] = (ok, len(result["used"]))
+    if keep_facts:
+        rank += (-len(lost_words(lex, text, reply)),)
     if critic is None:
-        return ok, len(result["used"])
+        return rank
     forced = (forced_count(critic, lex, text, reply)
               if ok == len(result["checks"]) and result["used"] else 0)
-    return ok, len(result["used"]), -forced
+    return rank + (-forced,)
 
 
 # --- running a model -----------------------------------------------------------------
@@ -383,14 +410,15 @@ def openai_complete(base_url: str, model: str, api_key: str = "",
 def run(lex: Lexicon, cases: list[dict], complete: Complete,
         prompt: Callable[[str], str] | None = None, *, repair: bool = False,
         sample: Complete | None = None, samples: int = 1,
-        critic: Critic | None = None) -> list[dict]:
+        critic: Critic | None = None, keep_facts: bool = False) -> list[dict]:
     """``prompt`` builds the model's prompt from an answer; the default is the production
     prompt over the whole lexicon (``--candidates`` swaps in the dedicated model's).
 
     ``repair`` runs :func:`repair_markers` on every reply. With ``samples`` > 1 the first
     reply is ``complete``'s (greedy) and the rest come from ``sample`` (temperature > 0);
     :func:`judge` keeps the best, without looking at the case's expected entries. A
-    ``critic`` turns on the judge's naturalness guardrail (see :mod:`.naturalness`).
+    ``critic`` turns on the judge's naturalness guardrail (see :mod:`.naturalness`), and
+    ``keep_facts`` its fact guard (see :func:`judge`).
     """
     prompt = prompt or lex.prompt
     results = []
@@ -406,7 +434,7 @@ def run(lex: Lexicon, cases: list[dict], complete: Complete,
         if repair:
             replies = [repair_markers(lex, r) for r in replies]
         if len(replies) > 1:
-            reply = max(replies, key=lambda r: judge(lex, case["text"], r, critic))
+            reply = max(replies, key=lambda r: judge(lex, case["text"], r, critic, keep_facts))
         else:
             reply = replies[0] if replies else ""
         result = score(lex, case, reply)
@@ -463,6 +491,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="replies per case; the judge keeps the best (1 = greedy only)")
     p.add_argument("--temperature", type=float, default=0.7,
                    help="temperature for samples after the first (the first is greedy)")
+    p.add_argument("--keep-facts", action="store_true",
+                   help="with --samples: among replies with as many phrases, prefer the one "
+                        "that drops fewer of the answer's content words (the fact guard)")
     add_critic_args(p)
 
     p = sub.add_parser("score", help="score replies collected elsewhere")
@@ -551,7 +582,7 @@ def main(argv: list[str] | None = None) -> int:
                                   temperature=args.temperature) if args.samples > 1 else None)
         results = run(lex, chosen, openai_complete(args.base_url, args.model, args.api_key),
                       prompt, repair=args.repair, sample=sample, samples=args.samples,
-                      critic=make_critic(args))
+                      critic=make_critic(args), keep_facts=args.keep_facts)
     else:
         by_id = {c["id"]: c for c in cases}
         replies = [json.loads(line) for line in args.outputs.read_text().splitlines()

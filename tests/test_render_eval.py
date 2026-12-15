@@ -181,3 +181,15 @@ def test_run_keeps_the_best_sample(lex, cases):
     assert result["passed"] and result["samples"] == 3
     [greedy] = evaluate.run(lex, [case], lambda p, s: case["text"], lambda p: p)
     assert not greedy["passed"]
+
+
+def test_keep_facts_prefers_the_reply_that_keeps_a_detail(lex):
+    text = "If the cache is unavailable, the service quickly uses the database instead."
+    kept = ("If the cache is unavailable, the service quickly "
+            "{{fall-back-to|falls back to}} the database.")
+    lost = "If the cache is unavailable, the service {{fall-back-to|falls back to}} the database."
+    assert not any(w.startswith("quick") for w in evaluate.lost_words(lex, text, kept))
+    assert any(w.startswith("quick") for w in evaluate.lost_words(lex, text, lost))
+    assert evaluate.judge(lex, text, kept) == evaluate.judge(lex, text, lost)
+    assert evaluate.judge(lex, text, kept, keep_facts=True) > evaluate.judge(lex, text, lost,
+                                                                            keep_facts=True)
