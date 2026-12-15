@@ -410,7 +410,8 @@ def openai_complete(base_url: str, model: str, api_key: str = "",
 def run(lex: Lexicon, cases: list[dict], complete: Complete,
         prompt: Callable[[str], str] | None = None, *, repair: bool = False,
         sample: Complete | None = None, samples: int = 1,
-        critic: Critic | None = None, keep_facts: bool = False) -> list[dict]:
+        critic: Critic | None = None, keep_facts: bool = False,
+        keep_samples: bool = False) -> list[dict]:
     """``prompt`` builds the model's prompt from an answer; the default is the production
     prompt over the whole lexicon (``--candidates`` swaps in the dedicated model's).
 
@@ -418,7 +419,8 @@ def run(lex: Lexicon, cases: list[dict], complete: Complete,
     reply is ``complete``'s (greedy) and the rest come from ``sample`` (temperature > 0);
     :func:`judge` keeps the best, without looking at the case's expected entries. A
     ``critic`` turns on the judge's naturalness guardrail (see :mod:`.naturalness`), and
-    ``keep_facts`` its fact guard (see :func:`judge`).
+    ``keep_facts`` its fact guard (see :func:`judge`). ``keep_samples`` stores every
+    (repaired) reply under ``"samples_replies"``, so the pick can be redone offline.
     """
     prompt = prompt or lex.prompt
     results = []
@@ -442,6 +444,8 @@ def run(lex: Lexicon, cases: list[dict], complete: Complete,
         result["reply"] = reply
         if samples > 1:
             result["samples"] = len(replies)
+            if keep_samples:
+                result["samples_replies"] = replies
         if error and not replies:
             result["error"] = error
             result["passed"] = False
@@ -494,6 +498,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--keep-facts", action="store_true",
                    help="with --samples: among replies with as many phrases, prefer the one "
                         "that drops fewer of the answer's content words (the fact guard)")
+    p.add_argument("--keep-samples", action="store_true",
+                   help="with --samples: store every reply in the output (samples_replies)")
     add_critic_args(p)
 
     p = sub.add_parser("score", help="score replies collected elsewhere")
@@ -582,7 +588,8 @@ def main(argv: list[str] | None = None) -> int:
                                   temperature=args.temperature) if args.samples > 1 else None)
         results = run(lex, chosen, openai_complete(args.base_url, args.model, args.api_key),
                       prompt, repair=args.repair, sample=sample, samples=args.samples,
-                      critic=make_critic(args), keep_facts=args.keep_facts)
+                      critic=make_critic(args), keep_facts=args.keep_facts,
+                      keep_samples=args.keep_samples)
     else:
         by_id = {c["id"]: c for c in cases}
         replies = [json.loads(line) for line in args.outputs.read_text().splitlines()
