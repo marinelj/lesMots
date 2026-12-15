@@ -335,10 +335,10 @@ def repair_markers(lex: Lexicon, reply: str) -> str:
 
 def lost_words(lex: Lexicon, text: str, reply: str) -> list[str]:
     """Content words (stemmed) of the answer that the reply no longer shows, once the
-    words a linked entry stands for (its phrase, aliases, synonyms and definition) are
-    set aside. "quickly uses the database instead" -> "{{fall-back-to|falls back to}} the
+    words a linked entry stands for (its phrase, aliases and synonyms, not its definition)
+    are set aside. "quickly uses the database instead" -> "{{fall-back-to|falls back to}} the
     database" loses "quickly"; "quickly {{fall-back-to|falls back to}} the database" keeps
-    it. Words the entry's own definition or synonyms carry don't count as lost."""
+    it. Words the entry's phrase or synonyms carry don't count as lost."""
     from .candidates import content_words
 
     shown = content_words(MARKER.sub(lambda m: m.group(2), reply or ""))
@@ -346,8 +346,9 @@ def lost_words(lex: Lexicon, text: str, reply: str) -> list[str]:
     for eid, _words in MARKER.findall(reply or ""):
         entry = lex.by_id.get(eid)
         if entry is not None:
-            covered |= content_words(" ".join([entry.phrase, *entry.aliases, *entry.synonyms,
-                                               entry.definition]))
+            # not the definition: "subtle" is defined as "very slight and not easy to
+            # notice", yet "slight" (an amount) is not what "subtle" says (Marine, 2026-12-15)
+            covered |= content_words(" ".join([entry.phrase, *entry.aliases, *entry.synonyms]))
     return sorted(content_words(text) - shown - covered)
 
 
