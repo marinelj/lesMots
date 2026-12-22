@@ -1,7 +1,7 @@
-# Universal Lexicon & Knowledge Base for AI Agents (v30 Compilation)
+# Universal Lexicon & Knowledge Base for AI Agents (v32 Compilation)
 > **Agent Ingestion Directive**: This specification serves as the universal lexicon, terminology reference, and communication standard across all agent interactions. It encapsulates domain vocabulary, technical collocations, rhetorical sentence patterns, and system design idioms. Spaced-repetition metadata and multilingual artifacts have been completely purged to ensure zero ambiguity and maximum token efficiency. Ingest this document to align your tone, explanations, and code review feedback with these standards.
 
-## 1. High-Impact Idioms & Architecture Lexicon (190 Items)
+## 1. High-Impact Idioms & Architecture Lexicon (191 Items)
 
 ### 1.1 `in the trenches`
 * **Category**: Idiom / Engineering Culture
@@ -1462,7 +1462,15 @@
 * **Collocations**: `be asking for trouble`, `ask for it`, `ask for trouble`
 * **Example**: *"I warned you not to refactor the whole auth module overnight—you asked for it."*
 
-## 2. Professional & Idiomatic Phrases (196 Items)
+### 1.191 `give credit where credit is due`
+* **Category**: Idiom / Pragmatic Fairness, Team Recognition & Evaluation
+* **Phonetics**: /ɡɪv ˈkred.ɪt weər ˈkred.ɪt ɪz djuː/ (UK) · /ɡɪv ˈkred.ɪt wer ˈkred.ɪt ɪz duː/ (US)
+* **Definition**: To acknowledge what deserves praise / to be fair, the merit has to be recognized. Used to assess a person, team or system design objectively: even when the whole still falls short or is disputed, it clearly affirms the parts that were done well. In speech and reviews it often yields the variant `give partial credit where it's due` (granting some marks, or partial approval, where they are reasonable).
+* **Synonyms**: `acknowledge someone's contribution`, `be fair`, `recognize merit`
+* **Collocations**: `give credit where credit is due`, `give partial credit where it's due`, `credit is due to [someone]`
+* **Example**: *"The rollout hit a few snags, but let's **give credit where credit is due**—the persistence layer migration itself was rock solid."*
+
+## 2. Professional & Idiomatic Phrases (201 Items)
 
 ### 2.1 `accidental patterns`
 * **Definition**: Patterns that appear by chance, not by design or intention.
@@ -2448,6 +2456,36 @@
 * **Collocations**: `I wouldn't go so far as to say [that...]`, `go so far as to [do something]`, `I wouldn't go that far.`
 * **Example / Usage**: *"I wouldn't go so far as to say they're unacceptable, though I'd still like to get them fixed."*
 
+### 2.197 `hunt down`
+* **Definition**: /hʌnt daʊn/ (UK & US) — To pursue relentlessly until found; to search out and pinpoint (a person, a bug or a root cause). In software engineering and troubleshooting it often means spending real effort tracking a hidden edge-case bug, a memory leak or the source of a missing configuration.
+* **Synonyms**: `track down`, `pinpoint`, `root out`
+* **Collocations**: `hunt down a bug`, `hunt down the root cause`, `hunt down a memory leak`
+* **Example / Usage**: *"It took us two days of log correlation to **hunt down** that intermittent race condition in the worker pool."*
+
+### 2.198 `keep the logic sharp`
+* **Definition**: /kiːp ðə ˈlɒdʒ.ɪk ʃɑːrp/ (UK: /ʃɑːp/) — To keep the logic rigorous and clear, with nothing dragging. Used to assess code structure, a line of argument or a state-machine design, stressing clear boundaries, tight cause and effect, and no redundancy or vagueness.
+* **Synonyms**: `keep the reasoning tight`, `maintain logical rigor`, `stay crisp and coherent`
+* **Collocations**: `keep the logic sharp and concise`, `keep the argument sharp`, `keep the state machine sharp`
+* **Example / Usage**: *"Splitting validation from persistence helps **keep the logic sharp** and makes unit testing far easier."*
+
+### 2.199 `on offer`
+* **Definition**: /ɒn ˈɒf.ər/ (UK) · /ɑːn ˈɔː.fɚ/ (US) — Available to choose from, for sale, provided (or on sale at a discount). An extremely common fixed phrase in British English, often meaning the plans, features or opportunities currently on the table to pick from.
+* **Synonyms**: `available`, `up for grabs`, `on the table`
+* **Collocations**: `what's on offer`, `the options on offer`, `be on offer at a discount`
+* **Example / Usage**: *"Compared to the rigid legacy plans, the tiering options **on offer** now are much better suited to bursty workloads."*
+
+### 2.200 `reject [something] outright`
+* **Definition**: /rɪˈdʒekt ˈaʊt.raɪt/ — To refuse flatly, veto completely, turn down on the spot (leaving no room and making no partial compromise). Firmer and more decisive than `reject` alone; often used when an architecture review vetoes a high-risk proposal or when unreasonable terms are refused.
+* **Synonyms**: `turn down flat`, `dismiss out of hand`, `veto completely`
+* **Collocations**: `reject the proposal outright`, `reject the idea outright`, `reject claims outright`
+* **Example / Usage**: *"The security review team **rejected the proposal outright** because it bypassed token expiration checks."*
+
+### 2.201 `spot-on as it stands`
+* **Definition**: /ˌspɒtˈɒn æz ɪt stændz/ (UK) · /ˌspɑːtˈɑːn æz ɪt stændz/ (US) — Already exactly right and faultless in its current form. It combines the common British word of praise `spot-on` (just right, not a hair off) with `as it stands` (in its present state), and is often used in reviews to say "no more changes needed, approved".
+* **Synonyms**: `dead-on as written`, `ready to ship as is`, `accurate as currently framed`
+* **Collocations**: `look spot-on as it stands`, `the draft is spot-on as it stands`
+* **Example / Usage**: *"No further edits needed—the architecture diagram and SLA breakdown are **spot-on as it stands**."*
+
 ## 3. Structural Framing & Sentence Patterns (71 Items)
 
 ### 3.1 `I’m not much of a ...`
@@ -2859,7 +2897,7 @@
 * **Template**: `"Gate [High-Risk Action] behind [Strict Criterion], or drop [Action] altogether to preserve system invariants."`
 * **Exemplar**: `"Gate hint generation behind semantic embedding similarity with the target definition, or suppress hints entirely to avoid triggering spurious substitutions."`
 
-## 4. Technical & Core Lexicon (488 Items)
+## 4. Technical & Core Lexicon (497 Items)
 
 ### 4.1 `prestige`
 * **Definition**: It means people respect and admire someone or something because it is important or successful.
@@ -5641,6 +5679,78 @@
 * **Synonyms**: `disconcerting`, `disturbing`, `unnerving`, `troubling`
 * **Collocations**: `deeply unsettling`, `an unsettling feeling`, `eerie and unsettling`
 * **Example**: The sudden shift in color tone creates an unsettling sense that something is watching you.
+
+### 4.489 `meadow`
+* **Category**: Noun / Nature & Descriptive Imagery
+* **Phonetics**: /ˈmed.əʊ/ (UK) · /ˈmed.oʊ/ (US)
+* **Definition**: A field of grass, a pasture, an open stretch of wildflowers. Common in descriptions of natural scenery, game environment art (such as Zelda or Ghibli-style scenes) and visual prompts, to create an open, calm or dreamlike atmosphere.
+* **Collocations**: `a sunlit meadow`, `a lush green meadow`, `wander across the meadow`
+* **Synonyms**: `pasture`, `grassland`, `field`
+* **Example**: *"The opening shot pans across a sunlit **meadow** swaying gently in the breeze."*
+
+### 4.490 `mood board`
+* **Category**: Noun / Design, Visual Direction & Creative Workflow
+* **Phonetics**: /ˈmuːd bɔːrd/ (UK: /bɔːd/)
+* **Definition**: A collage of visual references. Designers, directors and product teams use it early in a project to agree on color palette, material and texture, composition style and overall atmosphere.
+* **Collocations**: `put together a mood board`, `share a mood board`, `align on the mood board`
+* **Synonyms**: `inspiration board`, `style board`, `visual reference board`
+* **Example**: *"Before generating any video clips, let's put together a **mood board** to lock in the dreamlike color palette."*
+
+### 4.491 `micromanagement`
+* **Category**: Noun / Management & Engineering Culture
+* **Phonetics**: /ˌmaɪ.krəʊˈmæn.ɪdʒ.mənt/ (UK) · /ˌmaɪ.kroʊˈmæn.ɪdʒ.mənt/ (US)
+* **Definition**: Excessive control over every small thing. A manager or system interferes too much in each tiny execution detail of its reports or submodules, which often lowers efficiency and drains trust.
+* **Collocations**: `avoid micromanagement`, `resist the urge for micromanagement`, `free from micromanagement`
+* **Synonyms**: `over-control`, `excessive oversight`, `hovering`
+* **Example**: *"Clear API contracts eliminate the need for **micromanagement** across autonomous teams."*
+
+### 4.492 `preemptible`
+* **Category**: Adjective / Cloud Computing & Resource Scheduling
+* **Phonetics**: /priːˈemp.tə.bəl/
+* **Definition**: Able to be preempted, interrupted and reclaimed at any time (such as the low-priced Preemptible VMs / Spot Instances of cloud vendors). When a higher-priority task needs compute, the system can take the resource back at any moment, so it only suits fault-tolerant jobs that can resume from a checkpoint.
+* **Collocations**: `preemptible instances`, `preemptible GPU workers`, `run on preemptible capacity`
+* **Synonyms**: `interruptible`, `spot`, `revocable`
+* **Example**: *"We run batch video preprocessing on **preemptible** instances with checkpointing enabled to cut compute costs by 70%."*
+
+### 4.493 `grim`
+* **Category**: Adjective / Tone, Forecast & Atmosphere
+* **Phonetics**: /ɡrɪm/ (UK & US)
+* **Definition**: Severe, harsh, bleak and forbidding, without hope. It describes a worrying situation or data outlook (a grim outlook), and also a dark, heavy tone in an image, a dream or a story.
+* **Collocations**: `a grim outlook`, `grim reality`, `look pretty grim`
+* **Synonyms**: `bleak`, `somber`, `dire`
+* **Example**: *"Without fixing the memory leak before peak traffic, the latency forecast looks **grim**."*
+
+### 4.494 `minuscule`
+* **Category**: Adjective / Scale, Precision & Probability
+* **Phonetics**: /ˈmɪn.ɪ.skjuːl/ (UK & US)
+* **Definition**: Extremely small, insignificant (note the spelling: `min-u-scule`, not `mini-`). In technical writing and data analysis it often stresses that a probability, error or share is so small that it can almost be ignored.
+* **Collocations**: `a minuscule fraction`, `minuscule overhead`, `a minuscule chance`
+* **Synonyms**: `tiny`, `negligible`, `infinitesimal`
+* **Example**: *"The encryption wrapper adds only a **minuscule** overhead—less than 0.2 milliseconds per request."*
+
+### 4.495 `climax`
+* **Category**: Noun & Verb / Storytelling, Drama & Everyday English
+* **Phonetics**: /ˈklaɪ.mæks/ (UK & US)
+* **Definition**: The high point, the peak, the most exciting (or most tense) moment. As a noun, the turning point where a story, film, event or emotion reaches its height; as a verb, to reach its peak in or with something (often followed by `in` or `with`).
+* **Collocations**: `reach a climax`, `build to a climax`, `at the climax of [the film / story]`, `climax in [something]`
+* **Synonyms**: `culmination`, `peak`, `crescendo` (Antonym: `anticlimax`)
+* **Example**: *"The dream built to a tense **climax** at the railway station before I suddenly woke up."*
+
+### 4.496 `franchisee`
+* **Category**: Noun / Business, Retail & Corporate Operations
+* **Phonetics**: /ˌfræn.tʃaɪˈziː/ (UK & US)
+* **Definition**: The holder of a franchise / operator of a franchised store (a person or company that is licensed by a brand, pays a franchise fee, and opens and runs outlets to a uniform standard). Distinguish `franchisor` (the party granting the franchise, the brand headquarters) and `franchise` (the franchise right, or the chain-brand system).
+* **Collocations**: `franchisee vs. franchisor`, `local franchisee`, `franchisee network`, `onboard a new franchisee`
+* **Synonyms**: `licensee`, `authorized dealer`, `affiliated operator`
+* **Example**: *"The fast-food chain relies on local **franchisees** to expand into new regional markets while keeping brand standards consistent."*
+
+### 4.497 `cushion`
+* **Category**: Noun & Verb / Finance, Risk Buffer & Everyday English
+* **Phonetics**: /ˈkʊʃ.ən/ (UK & US)
+* **Definition**: Something that absorbs shock, a safety pad; a sofa pillow or soft pad. As a noun, beyond the everyday sofa cushion, it is widely extended in finance and business to a buffer or safety margin against risk, volatility or a cash shortfall; as a verb, to soften or lessen (an impact, a loss or a blow).
+* **Collocations**: `cash cushion`, `financial cushion`, `cushion the blow / impact`, `provide a cushion against [volatility]`
+* **Synonyms**: `buffer`, `safety net`, `absorb` (v.)
+* **Example**: *"Investors favor companies with a strong **cash cushion** to help **cushion** the impact of an economic downturn."*
 
 ## 5. Architectural Case Excerpts & Data Engineering Standards (27 Items)
 
